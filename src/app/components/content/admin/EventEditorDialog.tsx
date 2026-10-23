@@ -391,7 +391,9 @@ export function EventEditorDialog({
       event.featured
     );
     setEventStatus(
-      event.eventStatus
+      event.eventStatus === "cancelled"
+        ? "cancelled"
+        : "upcoming"
     );
     setPublicationStatus(
       event.publicationStatus
@@ -740,23 +742,29 @@ export function EventEditorDialog({
               type="number"
             />
 
-            <SelectField
-              label="Event Status"
-              value={
-                eventStatus
-              }
-              values={[
-                "upcoming",
-                "ongoing",
-                "completed",
-                "cancelled",
-              ]}
-              onChange={(value) =>
-                setEventStatus(
-                  value as EventStatus
-                )
-              }
-            />
+            <div className="space-y-2">
+              <ToggleButton
+                label="Event cancelled"
+                checked={
+                  eventStatus ===
+                  "cancelled"
+                }
+                onChange={(checked) =>
+                  setEventStatus(
+                    checked
+                      ? "cancelled"
+                      : "upcoming"
+                  )
+                }
+              />
+
+              <p className="text-xs leading-5 text-neutral-500">
+                Upcoming, ongoing and completed
+                statuses are calculated
+                automatically from the event
+                dates and times.
+              </p>
+            </div>
           </div>
 
           <Field

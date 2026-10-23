@@ -59,10 +59,36 @@ function createService(input: CreateServiceInput): Service {
 }
 
 export function ServiceProvider({ children }: { children: ReactNode }) {
-  const [services, setServices] = useState<Service[]>([]);
+    const [services, setServices] = useState<Service[]>(
+    () => loadServices()
+  );
 
   useEffect(() => {
-    setServices(loadServices());
+    const handleVehicleDeleted = (event: Event) => {
+      const vehicleId = (
+        event as CustomEvent<{ vehicleId?: unknown }>
+      ).detail?.vehicleId;
+
+      if (typeof vehicleId !== "string" || !vehicleId) {
+        return;
+      }
+
+      setServices((prev) =>
+        prev.filter((service) => service.vehicleId !== vehicleId)
+      );
+    };
+
+    window.addEventListener(
+      "xtrail:vehicle-deleted",
+      handleVehicleDeleted
+    );
+
+    return () => {
+      window.removeEventListener(
+        "xtrail:vehicle-deleted",
+        handleVehicleDeleted
+      );
+    };
   }, []);
 
   useEffect(() => {

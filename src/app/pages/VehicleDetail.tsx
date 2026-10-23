@@ -634,6 +634,28 @@ export function VehicleDetail() {
   const handleSaveVehicleEdits = () => {
     if (!vehicle || !editVehicle.type) return;
 
+        const usageValues = editVehicleUsesHours
+      ? [
+          editVehicle.hoursAtPurchase,
+          editVehicle.manualAddedHours,
+          editVehicle.mileage,
+        ]
+      : [editVehicle.mileage];
+
+    if (
+      usageValues.some(
+        (value) => !Number.isFinite(value) || value < 0
+      )
+    ) {
+      showNotification({
+        title: "Invalid vehicle usage",
+        message:
+          "Hours and kilometres must be valid numbers of zero or more.",
+        variant: "warning",
+      });
+      return;
+    }
+
     updateVehicle(vehicle.id, {
       name: editVehicle.name.trim(),
       type: editVehicle.type as VehicleType,

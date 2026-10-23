@@ -18,6 +18,11 @@ import {
   type Phase2ContentState,
 } from "../lib/contentStorage";
 
+import {
+  getEffectiveEventStatus,
+  getEffectivePromotionStatus,
+} from "../lib/contentStatus";
+
 type CreateTrackInput = Omit<
   Track,
   "id" | "createdAt" | "updatedAt"
@@ -182,12 +187,120 @@ export function Phase2ContentProvider({
       () => loadPhase2Content()
     );
 
+  const [
+    statusClock,
+    setStatusClock,
+  ] = useState(
+    () => Date.now()
+  );
+
   useEffect(() => {
     savePhase2Content(content);
   }, [content]);
 
+  useEffect(() => {
+    const refreshStatusClock =
+      () => {
+        setStatusClock(
+          Date.now()
+        );
+      };
+
+    const intervalId =
+      window.setInterval(
+        refreshStatusClock,
+        60_000
+      );
+
+    const handleVisibilityChange =
+      () => {
+        if (
+          document.visibilityState ===
+          "visible"
+        ) {
+          refreshStatusClock();
+        }
+      };
+
+    window.addEventListener(
+      "focus",
+      refreshStatusClock
+    );
+
+    document.addEventListener(
+      "visibilitychange",
+      handleVisibilityChange
+    );
+
+    return () => {
+      window.clearInterval(
+        intervalId
+      );
+
+      window.removeEventListener(
+        "focus",
+        refreshStatusClock
+      );
+
+      document.removeEventListener(
+        "visibilitychange",
+        handleVisibilityChange
+      );
+    };
+  }, []);
+
   const value =
     useMemo<Phase2ContentContextValue>(() => {
+      const effectiveNow =
+        new Date(statusClock);
+
+      const effectiveEvents =
+        content.events.map(
+          (event) => {
+            const effectiveStatus =
+              getEffectiveEventStatus(
+                event,
+                effectiveNow
+              );
+
+            if (
+              effectiveStatus ===
+              event.eventStatus
+            ) {
+              return event;
+            }
+
+            return {
+              ...event,
+              eventStatus:
+                effectiveStatus,
+            };
+          }
+        );
+
+      const effectivePromotions =
+        content.promotions.map(
+          (promotion) => {
+            const effectiveStatus =
+              getEffectivePromotionStatus(
+                promotion,
+                effectiveNow
+              );
+
+            if (
+              effectiveStatus ===
+              promotion.status
+            ) {
+              return promotion;
+            }
+
+            return {
+              ...promotion,
+              status:
+                effectiveStatus,
+            };
+          }
+        );
       const addTrack = (
         input: CreateTrackInput
       ): Track => {
@@ -475,9 +588,10 @@ export function Phase2ContentProvider({
         content,
 
         tracks: content.tracks,
-        events: content.events,
+        events: effectiveEvents,
         brands: content.brands,
-        promotions: content.promotions,
+        promotions:
+          effectivePromotions,
 
         addTrack,
         updateTrack,
@@ -505,8 +619,9 @@ export function Phase2ContentProvider({
         getEventById: (
           id: string
         ) =>
-          content.events.find(
-            (event) => event.id === id
+          effectiveEvents.find(
+            (event) =>
+              event.id === id
           ),
 
         getBrandById: (
@@ -519,7 +634,7 @@ export function Phase2ContentProvider({
         getPromotionById: (
           id: string
         ) =>
-          content.promotions.find(
+          effectivePromotions.find(
             (promotion) =>
               promotion.id === id
           ),
@@ -527,7 +642,7 @@ export function Phase2ContentProvider({
         getEventsForTrack: (
           trackId: string
         ) =>
-          content.events.filter(
+          effectiveEvents.filter(
             (event) =>
               event.trackIds.includes(
                 trackId
@@ -537,7 +652,7 @@ export function Phase2ContentProvider({
         getEventsForTrail: (
           trailId: string
         ) =>
-          content.events.filter(
+          effectiveEvents.filter(
             (event) =>
               event.trailIds.includes(
                 trailId
@@ -547,7 +662,7 @@ export function Phase2ContentProvider({
         getPromotionsForBrand: (
           brandId: string
         ) =>
-          content.promotions.filter(
+          effectivePromotions.filter(
             (promotion) =>
               promotion.brandId ===
               brandId
@@ -556,7 +671,7 @@ export function Phase2ContentProvider({
         getPromotionsForTrack: (
           trackId: string
         ) =>
-          content.promotions.filter(
+          effectivePromotions.filter(
             (promotion) =>
               promotion.trackIds.includes(
                 trackId
@@ -566,7 +681,7 @@ export function Phase2ContentProvider({
         getPromotionsForTrail: (
           trailId: string
         ) =>
-          content.promotions.filter(
+          effectivePromotions.filter(
             (promotion) =>
               promotion.trailIds.includes(
                 trailId
@@ -576,14 +691,17 @@ export function Phase2ContentProvider({
         getPromotionsForEvent: (
           eventId: string
         ) =>
-          content.promotions.filter(
+          effectivePromotions.filter(
             (promotion) =>
               promotion.eventIds.includes(
                 eventId
               )
           ),
       };
-    }, [content]);
+    }, [
+      content,
+      statusClock,
+    ]);
 
   return (
     <Phase2ContentContext.Provider

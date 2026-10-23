@@ -35,6 +35,7 @@ import { useNotification } from "../context/NotificationContext";
 import { usePhase2Content } from "../context/Phase2ContentContext";
 import { useUserAccess } from "../context/UserAccessContext";
 import { getSavedTrailsAccess } from "../lib/accessControl";
+import { PromotionCard } from "../components/content/PromotionCard";
 
 function getDifficultyStyles(difficulty: Trail["difficulty"]) {
   switch (difficulty) {
@@ -90,6 +91,8 @@ export function TrailDetail() {
 
   const {
     getEventsForTrail,
+    getPromotionsForTrail,
+    getBrandById,
   } = usePhase2Content();
 
   const { id } = useParams();
@@ -165,6 +168,51 @@ export function TrailDetail() {
   }, [
     trail,
     getEventsForTrail,
+  ]);
+
+  const linkedPromotions = useMemo(() => {
+    if (!trail) {
+      return [];
+    }
+
+    return getPromotionsForTrail(trail.id)
+      .filter(
+        (promotion) =>
+          promotion.status === "active" ||
+          promotion.status === "scheduled"
+      )
+      .filter((promotion) => {
+        const brand =
+          getBrandById(promotion.brandId);
+
+        return (
+          brand?.publicationStatus ===
+          "published"
+        );
+      })
+      .sort((a, b) => {
+        if (a.featured !== b.featured) {
+          return a.featured ? -1 : 1;
+        }
+
+        if (a.sponsored !== b.sponsored) {
+          return a.sponsored ? -1 : 1;
+        }
+
+        const aDate = a.startDate
+          ? new Date(a.startDate).getTime()
+          : 0;
+
+        const bDate = b.startDate
+          ? new Date(b.startDate).getTime()
+          : 0;
+
+        return bDate - aDate;
+      });
+  }, [
+    trail,
+    getPromotionsForTrail,
+    getBrandById,
   ]);
 
   const isTrailCompleted = useMemo(() => {
@@ -684,6 +732,55 @@ export function TrailDetail() {
                     </div>
                   )}
                 </section>
+
+                {/* Linked Promotions */}
+                {linkedPromotions.length > 0 && (
+                  <section>
+                    <div className="flex items-end justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-orange-400">
+                          Featured
+                        </p>
+
+                        <h2 className="mt-1 text-lg font-semibold text-white">
+                          Releases & Promotions
+                        </h2>
+
+                        <p className="mt-1 text-sm text-neutral-500">
+                          Brand content connected to this trail.
+                        </p>
+                      </div>
+
+                      <span className="rounded-full bg-neutral-800 px-3 py-1 text-xs text-neutral-400">
+                        {linkedPromotions.length}
+                      </span>
+                    </div>
+
+                    <div className="mt-4 space-y-4">
+                      {linkedPromotions.map((promotion) => {
+                        const brand =
+                          getBrandById(
+                            promotion.brandId
+                          );
+
+                        if (!brand) {
+                          return null;
+                        }
+
+                        return (
+                          <PromotionCard
+                            key={promotion.id}
+                            promotion={promotion}
+                            brand={brand}
+                            compact
+                            from={`/trail/${trail.id}`}
+                            backLabel="Back to Trail"
+                          />
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
                 {/* Supported Vehicles */}
                 <div>
                   <h2 className="text-lg font-semibold text-white">Supported Vehicles</h2>

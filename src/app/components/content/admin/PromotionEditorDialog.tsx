@@ -15,6 +15,14 @@ import { Input } from "../../ui/input";
 import { Label } from "../../ui/label";
 import { Textarea } from "../../ui/textarea";
 
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../../ui/select";
+
 import { mockTrails } from "../../../data/mockData";
 
 import { useNotification } from "../../../context/NotificationContext";
@@ -227,7 +235,10 @@ export function PromotionEditorDialog({
       promotion.featured
     );
     setStatus(
-      promotion.status
+      promotion.status === "draft" ||
+        promotion.status === "archived"
+        ? promotion.status
+        : "active"
     );
   }, [
     open,
@@ -539,21 +550,33 @@ export function PromotionEditorDialog({
             label="Status"
             value={status}
             values={[
-              "draft",
-              "scheduled",
-              "active",
-              "ended",
-              "archived",
-            ].map((value) => ({
-              value,
-              label: value,
-            }))}
+              {
+                value: "draft",
+                label: "Draft",
+              },
+              {
+                value: "active",
+                label:
+                  "Published / Automatic",
+              },
+              {
+                value: "archived",
+                label: "Archived",
+              },
+            ]}
             onChange={(value) =>
               setStatus(
                 value as PromotionStatus
               )
             }
           />
+          <p className="text-xs leading-5 text-neutral-500">
+            Published promotions use their
+            campaign dates automatically:
+            future campaigns become scheduled,
+            current campaigns become active,
+            and expired campaigns become ended.
+          </p>
 
                   </div>
       </div>
@@ -643,28 +666,26 @@ function SelectField({
         {label}
       </Label>
 
-      <select
+      <Select
         value={value}
-        onChange={(event) =>
-          onChange(
-            event.target.value
-          )
-        }
-        className="mt-1 h-10 w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 text-sm text-white"
+        onValueChange={onChange}
       >
-        <option value="">
-          Select...
-        </option>
+        <SelectTrigger className="mt-1 h-10 w-full border-neutral-700 bg-neutral-900 text-white">
+          <SelectValue placeholder="Select..." />
+        </SelectTrigger>
 
-        {values.map((item) => (
-          <option
-            key={item.value}
-            value={item.value}
-          >
-            {item.label}
-          </option>
-        ))}
-      </select>
+        <SelectContent className="border-neutral-700 bg-neutral-900 text-white">
+          {values.map((item) => (
+            <SelectItem
+              key={item.value}
+              value={item.value}
+              className="text-white focus:bg-neutral-800 focus:text-white"
+            >
+              {item.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   );
 }

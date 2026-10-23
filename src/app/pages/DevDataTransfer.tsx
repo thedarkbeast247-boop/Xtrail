@@ -20,8 +20,17 @@ import {
   clearDurableVehicles,
   getVehiclesExportValue,
   replaceVehiclesFromExport,
+  validateVehiclesExportValue,
   VEHICLES_KEY,
 } from "../lib/storage";
+
+import {
+  clearAllRideImagesDurable,
+  getRideImagesExportValue,
+  replaceRideImagesFromExport,
+  RIDE_IMAGES_KEY,
+  validateRideImagesExportValue,
+} from "../lib/rideImageStorage";
 
 interface XTrailDataExport {
   app: "xtrail";
@@ -58,6 +67,9 @@ async function buildExportPayload(): Promise<XTrailDataExport> {
   storage[VEHICLES_KEY] =
     await getVehiclesExportValue();
 
+  storage[RIDE_IMAGES_KEY] =
+    await getRideImagesExportValue();
+
   return {
     app: "xtrail",
     version: 1,
@@ -66,23 +78,101 @@ async function buildExportPayload(): Promise<XTrailDataExport> {
   };
 }
 
-function validateImportPayload(value: unknown): XTrailDataExport {
-  if (!value || typeof value !== "object") {
-    throw new Error("The import file is not valid XTrail data.");
+function isRecord(
+  value: unknown
+): value is Record<
+  string,
+  unknown
+> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
+  );
+}
+
+function validateImportPayload(
+  value: unknown
+): XTrailDataExport {
+  if (!isRecord(value)) {
+    throw new Error(
+      "The import file is not valid XTrail data."
+    );
   }
 
-  const data = value as Partial<XTrailDataExport>;
+  const data =
+    value as Partial<XTrailDataExport>;
 
   if (data.app !== "xtrail") {
-    throw new Error("This does not look like an XTrail export.");
+    throw new Error(
+      "This does not look like an XTrail export."
+    );
   }
 
   if (data.version !== 1) {
-    throw new Error("This XTrail export version is not supported.");
+    throw new Error(
+      "This XTrail export version is not supported."
+    );
   }
 
-  if (!data.storage || typeof data.storage !== "object") {
-    throw new Error("This export does not contain storage data.");
+  if (!isRecord(data.storage)) {
+    throw new Error(
+      "This export does not contain valid storage data."
+    );
+  }
+
+  for (
+    const [key, storedValue]
+    of Object.entries(
+      data.storage
+    )
+  ) {
+    if (
+      !key.startsWith(
+        XTRAIL_STORAGE_PREFIX
+      )
+    ) {
+      throw new Error(
+        `Unexpected data key "${key}" in XTrail export.`
+      );
+    }
+
+    if (
+      typeof storedValue !==
+      "string"
+    ) {
+      throw new Error(
+        `XTrail data item "${key}" is not valid.`
+      );
+    }
+  }
+
+  const vehicleData =
+    data.storage[
+      VEHICLES_KEY
+    ];
+
+  if (
+    typeof vehicleData ===
+    "string"
+  ) {
+    validateVehiclesExportValue(
+      vehicleData
+    );
+  }
+
+  const rideImageData =
+    data.storage[
+      RIDE_IMAGES_KEY
+    ];
+
+  if (
+    typeof rideImageData ===
+    "string"
+  ) {
+    validateRideImagesExportValue(
+      rideImageData
+    );
   }
 
   return data as XTrailDataExport;
@@ -209,48 +299,119 @@ export function DevDataTransfer() {
     });
   };
 
-  const applyImportPayload = async (
-    payload: XTrailDataExport
-  ) => {
-    const entries = Object.entries(
-      payload.storage
-    ).filter(([key, value]) => {
-      return (
-        key.startsWith(XTRAIL_STORAGE_PREFIX) &&
-        typeof value === "string"
+  const replaceXTrailStorageSnapshot =
+  async (
+    storage: Record<
+      string,
+      string
+    >
+  ): Promise<number> => {
+    const entries =
+      Object.entries(storage);
+
+    const existingXTrailKeys =
+      Object.keys(
+        getXTrailStorageSnapshot()
       );
-    });
 
-    const existingXTrailKeys = Object.keys(
-      getXTrailStorageSnapshot()
+    existingXTrailKeys.forEach(
+      (key) => {
+        localStorage.removeItem(
+          key
+        );
+      }
     );
-
-    existingXTrailKeys.forEach((key) => {
-      localStorage.removeItem(key);
-    });
 
     await clearDurableVehicles();
 
-    for (const [key, value] of entries) {
-      if (key === VEHICLES_KEY) {
-        await replaceVehiclesFromExport(value);
+    await clearAllRideImagesDurable();
+
+    for (
+      const [key, value]
+      of entries
+    ) {
+      if (
+        key === VEHICLES_KEY
+      ) {
+        await replaceVehiclesFromExport(
+          value
+        );
+
         continue;
       }
 
-      localStorage.setItem(key, value);
+      if (
+        key === RIDE_IMAGES_KEY
+      ) {
+        await replaceRideImagesFromExport(
+          value
+        );
+
+        continue;
+      }
+
+      localStorage.setItem(
+        key,
+        value
+      );
     }
 
-    showNotification({
-      title: "Data imported",
-      message: `${entries.length} XTrail data item${
-        entries.length === 1 ? "" : "s"
-      } imported. Reloading app now.`,
-      variant: "success",
-    });
+    return entries.length;
+  };
 
-    window.setTimeout(() => {
-      window.location.href = "/profile";
-    }, 700);
+  const applyImportPayload = async (
+    payload: XTrailDataExport
+  ) => {
+    const backup =
+      await buildExportPayload();
+
+    try {
+      const importedCount =
+        await replaceXTrailStorageSnapshot(
+          payload.storage
+        );
+
+      showNotification({
+        title: "Data imported",
+        message: `${importedCount} XTrail data item${
+          importedCount === 1
+            ? ""
+            : "s"
+        } imported. Reloading app now.`,
+        variant: "success",
+      });
+
+      window.setTimeout(() => {
+        window.location.href =
+          "/profile";
+      }, 700);
+    } catch (error) {
+      console.error(
+        "Import application failed:",
+        error
+      );
+
+      try {
+        await replaceXTrailStorageSnapshot(
+          backup.storage
+        );
+      } catch (
+        rollbackError
+      ) {
+        console.error(
+          "Import rollback failed:",
+          rollbackError
+        );
+
+        throw new Error(
+          "Import failed and XTrail could not automatically restore all previous data. Do not clear browser data. Restore from your downloaded XTrail export."
+        );
+      }
+
+      throw new Error(
+        "Import failed. Your previous XTrail data was restored."
+      );
+    }
   };
 
   const handleImportFromText = async () => {
@@ -333,6 +494,8 @@ export function DevDataTransfer() {
     });
     
     await clearDurableVehicles();
+
+    await clearAllRideImagesDurable();
 
     showNotification({
       title: "Local data cleared",

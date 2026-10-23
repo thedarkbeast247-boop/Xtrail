@@ -527,6 +527,28 @@ export function Garage() {
       return;
     }
 
+        const usageValues = newVehicleUsesHours
+      ? [
+          newVehicle.hoursAtPurchase,
+          newVehicle.manualAddedHours,
+          newVehicle.mileage,
+        ]
+      : [newVehicle.mileage];
+
+    if (
+      usageValues.some(
+        (value) => !Number.isFinite(value) || value < 0
+      )
+    ) {
+      showNotification({
+        title: "Invalid vehicle usage",
+        message:
+          "Hours and kilometres must be valid numbers of zero or more.",
+        variant: "warning",
+      });
+      return;
+    }
+
     addVehicle({
       name: newVehicle.name.trim(),
       type: newVehicle.type,
@@ -589,6 +611,28 @@ export function Garage() {
       return;
     }
 
+        const usageValues = editVehicleUsesHours
+      ? [
+          editVehicle.hoursAtPurchase,
+          editVehicle.manualAddedHours,
+          editVehicle.mileage,
+        ]
+      : [editVehicle.mileage];
+
+    if (
+      usageValues.some(
+        (value) => !Number.isFinite(value) || value < 0
+      )
+    ) {
+      showNotification({
+        title: "Invalid vehicle usage",
+        message:
+          "Hours and kilometres must be valid numbers of zero or more.",
+        variant: "warning",
+      });
+      return;
+    }
+
     updateVehicle(editingVehicleId, {
       name: editVehicle.name.trim(),
       type: editVehicle.type,
@@ -643,6 +687,28 @@ export function Garage() {
         variant: "warning",
       });
 
+      return;
+    }
+
+        const usageValues = vehicleUsesEngineHours(vehicle.type)
+      ? [
+          vehicle.hoursAtPurchase ?? vehicle.hours,
+          vehicle.manualAddedHours ?? 0,
+          vehicle.mileage,
+        ]
+      : [vehicle.mileage];
+
+    if (
+      usageValues.some(
+        (value) => !Number.isFinite(value) || value < 0
+      )
+    ) {
+      showNotification({
+        title: "Invalid vehicle usage",
+        message:
+          "Correct this vehicle's hours or kilometres before duplicating it.",
+        variant: "warning",
+      });
       return;
     }
 

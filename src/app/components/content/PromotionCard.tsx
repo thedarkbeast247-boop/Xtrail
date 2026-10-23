@@ -14,6 +14,8 @@ type PromotionCardProps = {
   promotion: Promotion;
   brand?: Brand;
   compact?: boolean;
+  from?: string;
+  backLabel?: string;
 };
 
 function formatDate(date?: string) {
@@ -65,13 +67,15 @@ export function PromotionCard({
   promotion,
   brand,
   compact = false,
+  from = "/promotions",
+  backLabel = "Back to Promotions",
 }: PromotionCardProps) {
   return (
     <Link
       to={`/promotion/${promotion.id}`}
       state={{
-        from: "/promotions",
-        backLabel: "Back to Promotions",
+        from,
+        backLabel,
       }}
       className="block"
     >

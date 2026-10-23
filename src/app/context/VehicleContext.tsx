@@ -206,7 +206,7 @@ export function VehicleProvider({ children }: { children: ReactNode }) {
     );
   };
 
-  const deleteVehicle = (id: string) => {
+    const deleteVehicle = (id: string) => {
     setVehicles((prev) => {
       const next = prev.filter((vehicle) => vehicle.id !== id);
 
@@ -216,6 +216,12 @@ export function VehicleProvider({ children }: { children: ReactNode }) {
 
       return next;
     });
+
+    window.dispatchEvent(
+      new CustomEvent("xtrail:vehicle-deleted", {
+        detail: { vehicleId: id },
+      })
+    );
   };
 
   const setActiveVehicleId = (id: string) => {

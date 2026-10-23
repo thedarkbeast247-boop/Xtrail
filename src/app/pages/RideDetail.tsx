@@ -13,6 +13,12 @@ import {
   Route,
   LockKeyhole,
 } from "lucide-react";
+import {
+  clearRideImagesDurable,
+  loadRideImagesDurable,
+  readImageFileAsDataUrl,
+  saveRideImagesDurable,
+} from "../lib/rideImageStorage";
 import { Button } from "../components/ui/button";
 import { type RideImage, type SavedRide } from "../utils/rideStats";
 import { useNotification } from "../context/NotificationContext";
@@ -72,7 +78,10 @@ export function RideDetail() {
         return;
       }
 
-      setRide(foundRide);
+      setRide({
+        ...foundRide,
+        galleryImages: [],
+      });
       setIsRideLocked(!rideItemAccess.isItemUnlocked(foundRide.id));
     } catch (error) {
       console.error("Failed to load ride details:", error);
@@ -82,6 +91,45 @@ export function RideDetail() {
       setIsLoading(false);
     }
   }, [rideId, currentUserAccess]);
+
+    useEffect(() => {
+    if (!ride?.id) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const loadImages = async () => {
+      const images =
+        await loadRideImagesDurable(
+          ride.id
+        );
+
+      if (cancelled) {
+        return;
+      }
+
+      setRide((currentRide) => {
+        if (
+          !currentRide ||
+          currentRide.id !== ride.id
+        ) {
+          return currentRide;
+        }
+
+        return {
+          ...currentRide,
+          galleryImages: images,
+        };
+      });
+    };
+
+    void loadImages();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ride?.id]);
 
   const formatRideDate = (isoDate: string) => {
     return new Date(isoDate).toLocaleDateString("en-US", {
@@ -103,7 +151,7 @@ export function RideDetail() {
     return `${hh}:${mm}:${ss}`;
   };
 
-  const handleDeleteRide = () => {
+  const handleDeleteRide = async () => {
     if (!ride) return;
 
     const storedRides = localStorage.getItem("xtrail-saved-rides");
@@ -112,6 +160,9 @@ export function RideDetail() {
     try {
         const parsed = JSON.parse(storedRides) as SavedRide[];
         const updatedRides = parsed.filter((item) => item.id !== ride.id);
+        await clearRideImagesDurable(
+          ride.id
+        );
         localStorage.setItem("xtrail-saved-rides", JSON.stringify(updatedRides));
         window.location.href = "/ride-history";
     } catch (error) {
@@ -181,26 +232,50 @@ export function RideDetail() {
     setIsUploadingImages(true);
 
     try {
-        const newImages: RideImage[] = selectedFiles.map((file) => ({
-        id: crypto.randomUUID(),
-        url: URL.createObjectURL(file),
-        thumbnailUrl: URL.createObjectURL(file),
-        fileName: file.name,
-        uploadedAt: new Date().toISOString(),
-        }));
+        const newImages: RideImage[] =
+          await Promise.all(
+            selectedFiles.map(
+              async (file) => {
+                const dataUrl =
+                  await readImageFileAsDataUrl(
+                    file
+                  );
+
+                return {
+                  id: crypto.randomUUID(),
+                  url: dataUrl,
+                  thumbnailUrl: dataUrl,
+                  fileName: file.name,
+                  uploadedAt:
+                    new Date().toISOString(),
+                };
+              }
+            )
+          );
 
         const updatedRide: SavedRide = {
         ...ride,
         galleryImages: [...existingImages, ...newImages],
         };
 
+        await saveRideImagesDurable(
+          ride.id,
+          updatedRide.galleryImages ?? []
+        );
+
         const storedRides = localStorage.getItem("xtrail-saved-rides");
         if (!storedRides) return;
 
         const parsed = JSON.parse(storedRides) as SavedRide[];
-        const updatedRides = parsed.map((item) =>
-        item.id === ride.id ? updatedRide : item
-        );
+        const updatedRides =
+          parsed.map((item) =>
+            item.id === ride.id
+              ? {
+                  ...updatedRide,
+                  galleryImages: [],
+                }
+              : item
+          );
 
         localStorage.setItem("xtrail-saved-rides", JSON.stringify(updatedRides));
         setRide(updatedRide);

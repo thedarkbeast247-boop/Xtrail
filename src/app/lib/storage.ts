@@ -22,6 +22,12 @@ function parseVehicles(raw: string): Vehicle[] {
   return parsed as Vehicle[];
 }
 
+export function validateVehiclesExportValue(
+  raw: string
+): void {
+  parseVehicles(raw);
+}
+
 /**
  * Keep only a lightweight fallback in localStorage.
  *
