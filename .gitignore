@@ -30,3 +30,7 @@ android/app/build/
 
 # Local helper output
 XTrail-debug.apk
+
+# Local environment configuration
+.env.local
+.env.*.local
