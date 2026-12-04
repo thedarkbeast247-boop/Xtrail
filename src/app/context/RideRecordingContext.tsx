@@ -1,502 +1,185 @@
 import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
+  createContext, useContext, useEffect, useRef, useState, type ReactNode,
 } from "react";
+import { useUserAccess } from "./UserAccessContext";
+import {
+  emptyRideSession, loadAccountRideSession, saveAccountRideSession,
+  type RideRecordingSession,
+} from "../lib/accountRideSessionStorage";
 
-const ACTIVE_RIDE_STORAGE_KEY =
-  "xtrail-active-ride-session";
-
-export type RidePathPoint = {
-  x: number;
-  y: number;
-};
-
-export type RideRecordingStatus =
-  | "idle"
-  | "recording"
-  | "paused"
-  | "stopped";
-
-export type RideRecordingSession = {
-  status: RideRecordingStatus;
-
-  vehicleId?: string;
-  trailId?: string;
-
-  durationSeconds: number;
-  distanceKm: number;
-  currentSpeedKmh: number;
-  elevationGainM: number;
-
-  pathPoints: RidePathPoint[];
-
-  startedAt?: string;
-  finishedAt?: string;
-  updatedAt?: string;
-};
-
-type StartRideOptions = {
-  vehicleId: string;
-  trailId?: string;
-};
+// Preserve the imports used by the existing RecordRide page.
+export type {
+  RidePathPoint, RideRecordingStatus, RideRecordingSession,
+} from "../lib/accountRideSessionStorage";
 
 type RideRecordingContextValue = {
   session: RideRecordingSession;
-
   isRecording: boolean;
   isPaused: boolean;
   isStopped: boolean;
   hasRideSession: boolean;
-
   averageSpeedKmh: number;
-
-  startRide: (
-    options: StartRideOptions
-  ) => void;
-
+  startRide: (options: { vehicleId: string; trailId?: string }) => void;
   pauseRide: () => void;
   resumeRide: () => void;
   stopRide: () => void;
   resetRide: () => void;
 };
 
-const EMPTY_RIDE_SESSION: RideRecordingSession = {
-  status: "idle",
+const Context = createContext<RideRecordingContextValue | null>(null);
+const now = () => new Date().toISOString();
+const message = (error: unknown) => error instanceof Error ? error.message : "The recording could not be stored.";
 
-  durationSeconds: 0,
-  distanceKm: 0,
-  currentSpeedKmh: 0,
-  elevationGainM: 0,
-
-  pathPoints: [],
-};
-
-const RideRecordingContext =
-  createContext<RideRecordingContextValue | null>(
-    null
-  );
-
-function isRideRecordingStatus(
-  value: unknown
-): value is RideRecordingStatus {
-  return (
-    value === "idle" ||
-    value === "recording" ||
-    value === "paused" ||
-    value === "stopped"
-  );
+export function RideRecordingProvider({ children }: { children: ReactNode }) {
+  const { currentUserId, isAuthenticated } = useUserAccess();
+  const accountId = isAuthenticated ? currentUserId : "";
+  // Remount on account changes so the previous account's state, timers and
+  // pending callbacks can never become the next account's recording.
+  if (!accountId) return <Context.Provider value={{
+    session: emptyRideSession(), isRecording: false, isPaused: false,
+    isStopped: false, hasRideSession: false, averageSpeedKmh: 0,
+    startRide: () => { throw new Error("Sign in before recording a ride."); },
+    pauseRide: () => {}, resumeRide: () => {}, stopRide: () => {}, resetRide: () => {},
+  }}>{children}</Context.Provider>;
+  return <AccountRecording key={accountId} userId={accountId}>{children}</AccountRecording>;
 }
 
-function loadStoredRideSession():
-  RideRecordingSession {
-  try {
-    const storedSession =
-      localStorage.getItem(
-        ACTIVE_RIDE_STORAGE_KEY
-      );
+function AccountRecording({ userId, children }: { userId: string; children: ReactNode }) {
+  const [session, setSession] = useState<RideRecordingSession>(emptyRideSession);
+  const [ready, setReady] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const revision = useRef(0);
+  const writes = useRef<Promise<void>>(Promise.resolve());
+  const loadedSession = useRef<RideRecordingSession | null>(null);
+  const latest = useRef(session);
+  latest.current = session;
 
-    if (!storedSession) {
-      return EMPTY_RIDE_SESSION;
-    }
-
-    const parsed = JSON.parse(
-      storedSession
-    ) as Partial<RideRecordingSession>;
-
-    if (
-      !isRideRecordingStatus(parsed.status)
-    ) {
-      return EMPTY_RIDE_SESSION;
-    }
-
-    return {
-      status: parsed.status,
-
-      vehicleId:
-        typeof parsed.vehicleId === "string"
-          ? parsed.vehicleId
-          : undefined,
-
-      trailId:
-        typeof parsed.trailId === "string"
-          ? parsed.trailId
-          : undefined,
-
-      durationSeconds:
-        typeof parsed.durationSeconds ===
-        "number"
-          ? parsed.durationSeconds
-          : 0,
-
-      distanceKm:
-        typeof parsed.distanceKm === "number"
-          ? parsed.distanceKm
-          : 0,
-
-      currentSpeedKmh:
-        typeof parsed.currentSpeedKmh ===
-        "number"
-          ? parsed.currentSpeedKmh
-          : 0,
-
-      elevationGainM:
-        typeof parsed.elevationGainM ===
-        "number"
-          ? parsed.elevationGainM
-          : 0,
-
-      pathPoints: Array.isArray(
-        parsed.pathPoints
-      )
-        ? parsed.pathPoints.filter(
-            (
-              point
-            ): point is RidePathPoint =>
-              Boolean(
-                point &&
-                  typeof point === "object" &&
-                  typeof (
-                    point as RidePathPoint
-                  ).x === "number" &&
-                  typeof (
-                    point as RidePathPoint
-                  ).y === "number"
-              )
-          )
-        : [],
-
-      startedAt:
-        typeof parsed.startedAt === "string"
-          ? parsed.startedAt
-          : undefined,
-
-      finishedAt:
-        typeof parsed.finishedAt === "string"
-          ? parsed.finishedAt
-          : undefined,
-
-      updatedAt:
-        typeof parsed.updatedAt === "string"
-          ? parsed.updatedAt
-          : undefined,
-    };
-  } catch (error) {
-    console.error(
-      "Failed to restore active ride session:",
-      error
-    );
-
-    return EMPTY_RIDE_SESSION;
-  }
-}
-
-export function RideRecordingProvider({
-  children,
-}: {
-  children: ReactNode;
-}) {
-  const [session, setSession] =
-    useState<RideRecordingSession>(
-      loadStoredRideSession
-    );
-
-  /*
-   * Persist the current ride session.
-   *
-   * This allows an active or paused ride to
-   * survive normal route navigation and also
-   * protects the prototype from losing the ride
-   * immediately after a page refresh.
-   */
   useEffect(() => {
-    try {
-      if (session.status === "idle") {
-        localStorage.removeItem(
-          ACTIVE_RIDE_STORAGE_KEY
-        );
-
-        return;
+    let cancelled = false;
+    void loadAccountRideSession(userId).then(stored => {
+      if (!cancelled) {
+        revision.current = stored.revision;
+        loadedSession.current = stored.session;
+        setSession(stored.session); setReady(true);
       }
+    }).catch((error: unknown) => { if (!cancelled) setLoadError(message(error)); });
+    return () => { cancelled = true; };
+  }, [userId]);
 
-      localStorage.setItem(
-        ACTIVE_RIDE_STORAGE_KEY,
-        JSON.stringify(session)
-      );
-    } catch (error) {
-      console.error(
-        "Failed to persist active ride session:",
-        error
-      );
-    }
-  }, [session]);
-
-  /*
-   * DEMO RECORDING ENGINE
-   *
-   * This continues to simulate movement until
-   * XTrail's real GPS/background-location engine
-   * is implemented.
-   *
-   * The important architectural difference is
-   * that this timer now lives in a provider above
-   * the individual pages. Leaving /record will
-   * therefore no longer destroy the recording.
-   */
   useEffect(() => {
-    if (session.status !== "recording") {
-      return;
-    }
+    if (!ready || (session === loadedSession.current && retry === 0)) return;
+    let cancelled = false;
+    setSaving(true);
+    // Capture the account and full checkpoint before waiting on IndexedDB.
+    const captured = structuredClone(session);
+    const write = writes.current.then(async () => {
+      revision.current = await saveAccountRideSession(userId, captured, revision.current);
+    });
+    writes.current = write;
+    void write.then(() => {
+      if (!cancelled) { setSaveError(null); setSaving(false); }
+    }).catch((error: unknown) => {
+      if (!cancelled) { setSaveError(message(error)); setSaving(false); }
+    });
+    return () => { cancelled = true; };
+  }, [userId, session, ready, retry]);
 
-    const interval =
-      window.setInterval(() => {
-        setSession((previousSession) => {
-          if (
-            previousSession.status !==
-            "recording"
-          ) {
-            return previousSession;
-          }
-
-          const simulatedSpeedKmh =
-            Math.random() * 40 + 15;
-
-          const nextDurationSeconds =
-            previousSession.durationSeconds + 1;
-
-          const nextDistanceKm =
-            previousSession.distanceKm +
-            simulatedSpeedKmh / 3600;
-
-          const nextElevationGainM =
-            previousSession.elevationGainM +
-            Math.random() * 0.6;
-
-          const lastPoint =
-            previousSession.pathPoints[
-              previousSession.pathPoints
-                .length - 1
-            ] ?? {
-              x: 50,
-              y: 50,
-            };
-
-          const nextX = Math.min(
-            95,
-            Math.max(
-              5,
-              lastPoint.x +
-                (Math.random() - 0.5) * 5
-            )
-          );
-
-          const nextY = Math.min(
-            95,
-            Math.max(
-              5,
-              lastPoint.y +
-                (Math.random() - 0.5) * 5
-            )
-          );
-
-          return {
-            ...previousSession,
-
-            durationSeconds:
-              nextDurationSeconds,
-
-            distanceKm:
-              nextDistanceKm,
-
-            currentSpeedKmh:
-              simulatedSpeedKmh,
-
-            elevationGainM:
-              nextElevationGainM,
-
-            pathPoints: [
-              ...previousSession.pathPoints,
-              {
-                x: nextX,
-                y: nextY,
-              },
-            ],
-
-            updatedAt:
-              new Date().toISOString(),
-          };
-        });
-      }, 1000);
-
-    return () => {
-      window.clearInterval(interval);
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (saving || saveError) { event.preventDefault(); event.returnValue = ""; }
     };
-  }, [session.status]);
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [saving, saveError]);
 
-  const averageSpeedKmh =
-    session.durationSeconds > 0
-      ? session.distanceKm /
-        (session.durationSeconds / 3600)
-      : 0;
+  // This remains the existing DEMO engine. No GPS or offline-map claims are
+  // made here; simulated checkpoints are explicitly tagged engine: demo.
+  useEffect(() => {
+    if (!ready || saveError || session.status !== "recording") return;
+    const timer = window.setInterval(() => {
+      setSession(previous => {
+        if (previous.status !== "recording") return previous;
+        const speed = Math.random() * 40 + 15;
+        const point = previous.pathPoints[previous.pathPoints.length - 1] ?? { x: 50, y: 50 };
+        return {
+          ...previous, durationSeconds: previous.durationSeconds + 1,
+          distanceKm: previous.distanceKm + speed / 3600,
+          currentSpeedKmh: speed,
+          elevationGainM: previous.elevationGainM + Math.random() * 0.6,
+          pathPoints: [...previous.pathPoints, {
+            x: Math.min(95, Math.max(5, point.x + (Math.random() - 0.5) * 5)),
+            y: Math.min(95, Math.max(5, point.y + (Math.random() - 0.5) * 5)),
+          }], updatedAt: now(),
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [ready, saveError, session.status]);
 
-  const startRide = ({
-    vehicleId,
-    trailId,
-  }: StartRideOptions) => {
-    setSession((previousSession) => {
-      if (previousSession.status !== "idle") {
-        return previousSession;
-      }
-
-      const now = new Date().toISOString();
-
-      return {
-        status: "recording",
-
-        vehicleId,
-        trailId,
-
-        durationSeconds: 0,
-        distanceKm: 0,
-        currentSpeedKmh: 0,
-        elevationGainM: 0,
-
-        pathPoints: [
-          {
-            x: 50,
-            y: 50,
-          },
-        ],
-
-        startedAt: now,
-        finishedAt: undefined,
-        updatedAt: now,
-      };
-    });
+  const download = () => {
+    const blob = new Blob([JSON.stringify({
+      format: 1, userId, engine: "demo", session: latest.current,
+      exportedAt: now(),
+    }, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `XTrail-Recording-${userId}-${Date.now()}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const pauseRide = () => {
-    setSession((previousSession) => {
-      if (
-        previousSession.status !==
-        "recording"
-      ) {
-        return previousSession;
-      }
+  if (loadError || saveError) return <div className="min-h-screen bg-neutral-950 p-6 text-white">
+    <div className="mx-auto max-w-lg space-y-4">
+      <h1 className="text-xl font-semibold">{loadError ? "Recording could not be restored" : "Recording checkpoint could not be saved"}</h1>
+      <p role="alert">{loadError ?? saveError}</p>
+      <p>{loadError
+        ? "The stored checkpoint has been left untouched. Do not clear app data."
+        : "Recording updates are paused. Download the current recording before leaving this page."}</p>
+      {!loadError && <button className="block rounded-xl bg-red-600 px-4 py-3" onClick={download}>Download current recording</button>}
+      <button className="block rounded-xl border border-neutral-700 px-4 py-3" onClick={() => {
+        if (loadError) window.location.reload();
+        else { writes.current = writes.current.catch(() => {}); setRetry(value => value + 1); }
+      }}>Retry checkpoint</button>
+      {!loadError && <button className="block rounded-xl border border-neutral-700 px-4 py-3" onClick={() => window.location.reload()}>Reload saved recording</button>}
+    </div>
+  </div>;
 
-      return {
-        ...previousSession,
+  if (!ready) return <div role="status" className="min-h-screen bg-neutral-950 p-6 text-white">Restoring this account’s recording…</div>;
 
-        status: "paused",
-        currentSpeedKmh: 0,
-
-        updatedAt:
-          new Date().toISOString(),
-      };
-    });
+  const value: RideRecordingContextValue = {
+    session,
+    isRecording: session.status === "recording",
+    isPaused: session.status === "paused",
+    isStopped: session.status === "stopped",
+    hasRideSession: session.status !== "idle",
+    averageSpeedKmh: session.durationSeconds > 0 ? session.distanceKm / (session.durationSeconds / 3600) : 0,
+    startRide: ({ vehicleId, trailId }) => setSession(previous => previous.status !== "idle" ? previous : {
+      ...emptyRideSession(), status: "recording", vehicleId, trailId,
+      pathPoints: [{ x: 50, y: 50 }], startedAt: now(), updatedAt: now(),
+    }),
+    pauseRide: () => setSession(previous => previous.status !== "recording" ? previous : {
+      ...previous, status: "paused", currentSpeedKmh: 0, updatedAt: now(),
+    }),
+    resumeRide: () => setSession(previous => previous.status !== "paused" ? previous : {
+      ...previous, status: "recording", finishedAt: undefined, updatedAt: now(),
+    }),
+    stopRide: () => setSession(previous => !["recording", "paused"].includes(previous.status) ? previous : {
+      ...previous, status: "stopped", currentSpeedKmh: 0, finishedAt: now(), updatedAt: now(),
+    }),
+    resetRide: () => setSession(emptyRideSession()),
   };
 
-  const resumeRide = () => {
-    setSession((previousSession) => {
-      if (
-        previousSession.status !== "paused"
-      ) {
-        return previousSession;
-      }
-
-      return {
-        ...previousSession,
-
-        status: "recording",
-
-        finishedAt: undefined,
-
-        updatedAt:
-          new Date().toISOString(),
-      };
-    });
-  };
-
-  const stopRide = () => {
-    setSession((previousSession) => {
-      if (
-        previousSession.status !==
-          "recording" &&
-        previousSession.status !== "paused"
-      ) {
-        return previousSession;
-      }
-
-      const now = new Date().toISOString();
-
-      return {
-        ...previousSession,
-
-        status: "stopped",
-        currentSpeedKmh: 0,
-
-        finishedAt: now,
-        updatedAt: now,
-      };
-    });
-  };
-
-  const resetRide = () => {
-    setSession({
-      ...EMPTY_RIDE_SESSION,
-    });
-  };
-
-  const value =
-    useMemo<RideRecordingContextValue>(
-      () => ({
-        session,
-
-        isRecording:
-          session.status === "recording",
-
-        isPaused:
-          session.status === "paused",
-
-        isStopped:
-          session.status === "stopped",
-
-        hasRideSession:
-          session.status !== "idle",
-
-        averageSpeedKmh,
-
-        startRide,
-        pauseRide,
-        resumeRide,
-        stopRide,
-        resetRide,
-      }),
-      [session, averageSpeedKmh]
-    );
-
-  return (
-    <RideRecordingContext.Provider
-      value={value}
-    >
-      {children}
-    </RideRecordingContext.Provider>
-  );
+  return <Context.Provider value={value}>
+    {saving && <div role="status" className="bg-neutral-900 p-1 text-center text-xs text-neutral-300">Saving recording checkpoint on this device…</div>}
+    {children}
+  </Context.Provider>;
 }
 
-export function useRideRecording() {
-  const context = useContext(
-    RideRecordingContext
-  );
-
-  if (!context) {
-    throw new Error(
-      "useRideRecording must be used inside RideRecordingProvider"
-    );
-  }
-
+export function useRideRecording(): RideRecordingContextValue {
+  const context = useContext(Context);
+  if (!context) throw new Error("useRideRecording must be used inside RideRecordingProvider");
   return context;
 }

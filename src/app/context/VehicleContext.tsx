@@ -1,19 +1,7 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import type { Vehicle, VehicleSetupProfile } from "../types/vehicle";
-import {
-  loadActiveVehicleId,
-  loadVehicles,
-  loadVehiclesDurable,
-  saveActiveVehicleId,
-  saveVehiclesDurable,
-} from "../lib/storage";
+import { useUserAccess } from "./UserAccessContext";
+import { GarageCloudProvider, useGarageCloud } from "./GarageCloudContext";
 
 interface CreateVehicleInput {
   name: string;
@@ -63,7 +51,6 @@ const VehicleContext = createContext<VehicleContextValue | undefined>(undefined)
 
 function createVehicle(input: CreateVehicleInput): Vehicle {
   const now = new Date().toISOString();
-
   return {
     id: crypto.randomUUID(),
     name: input.name,
@@ -86,175 +73,56 @@ function createVehicle(input: CreateVehicleInput): Vehicle {
 }
 
 export function VehicleProvider({ children }: { children: ReactNode }) {
-  const [vehicles, setVehicles] = useState<Vehicle[]>(() => {
-    return loadVehicles();
-  });
+  return <GarageCloudProvider><VehicleAdapter>{children}</VehicleAdapter></GarageCloudProvider>;
+}
 
-  const [vehiclesHydrated, setVehiclesHydrated] = useState(false);
-
-  const [activeVehicleId, setActiveVehicleIdState] = useState<string | null>(
-    () => {
-      const storedVehicles = loadVehicles();
-      const storedActiveVehicleId = loadActiveVehicleId();
-
-      if (
-        storedActiveVehicleId &&
-        storedVehicles.some(
-          (vehicle) => vehicle.id === storedActiveVehicleId
-        )
-      ) {
-        return storedActiveVehicleId;
-      }
-
-      return storedVehicles[0]?.id ?? null;
-    }
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const hydrateVehicles = async () => {
-      try {
-        const durableVehicles =
-          await loadVehiclesDurable();
-
-        if (cancelled) {
-          return;
-        }
-
-        setVehicles(durableVehicles);
-
-        const storedActiveVehicleId =
-          loadActiveVehicleId();
-
-        if (
-          storedActiveVehicleId &&
-          durableVehicles.some(
-            (vehicle) =>
-              vehicle.id === storedActiveVehicleId
-          )
-        ) {
-          setActiveVehicleIdState(
-            storedActiveVehicleId
-          );
-        } else {
-          setActiveVehicleIdState(
-            durableVehicles[0]?.id ?? null
-          );
-        }
-      } catch (error) {
-        console.error(
-          "Failed to hydrate durable vehicles:",
-          error
-        );
-      } finally {
-        if (!cancelled) {
-          setVehiclesHydrated(true);
-        }
-      }
-    };
-
-    void hydrateVehicles();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!vehiclesHydrated) {
-      return;
-    }
-
-    const persistVehicles = async () => {
-      try {
-        await saveVehiclesDurable(vehicles);
-      } catch (error) {
-        console.error(
-          "CRITICAL: Vehicle data could not be persisted:",
-          error
-        );
-      }
-    };
-
-    void persistVehicles();
-  }, [vehicles, vehiclesHydrated]);
-
-  useEffect(() => {
-    saveActiveVehicleId(activeVehicleId);
-  }, [activeVehicleId]);
-
-  const activeVehicle = useMemo(
-    () => vehicles.find((vehicle) => vehicle.id === activeVehicleId) ?? null,
-    [vehicles, activeVehicleId]
-  );
+function VehicleAdapter({ children }: { children: ReactNode }) {
+  const { currentUserId } = useUserAccess();
+  const { data, change, selectVehicle } = useGarageCloud();
 
   const addVehicle = (input: CreateVehicleInput) => {
-    const newVehicle = createVehicle(input);
-
-    setVehicles((prev) => [...prev, newVehicle]);
-    setActiveVehicleIdState(newVehicle.id);
+    const vehicle = createVehicle(input);
+    change((previous) => ({
+      ...previous,
+      vehicles: [...previous.vehicles, vehicle],
+      activeVehicleId: vehicle.id,
+    }));
   };
 
   const updateVehicle = (id: string, updates: UpdateVehicleInput) => {
-    setVehicles((prev) =>
-      prev.map((vehicle) =>
-        vehicle.id === id
+    change((previous) => {
+      if (!previous.vehicles.some((vehicle) => vehicle.id === id)) return previous;
+      return {
+        ...previous,
+        vehicles: previous.vehicles.map((vehicle) => vehicle.id === id
           ? { ...vehicle, ...updates, updatedAt: new Date().toISOString() }
-          : vehicle
-      )
-    );
-  };
-
-    const deleteVehicle = (id: string) => {
-    setVehicles((prev) => {
-      const next = prev.filter((vehicle) => vehicle.id !== id);
-
-      if (activeVehicleId === id) {
-        setActiveVehicleIdState(next.length > 0 ? next[0].id : null);
-      }
-
-      return next;
+          : vehicle),
+      };
     });
-
-    window.dispatchEvent(
-      new CustomEvent("xtrail:vehicle-deleted", {
-        detail: { vehicleId: id },
-      })
-    );
   };
 
-  const setActiveVehicleId = (id: string) => {
-    const vehicleExists = vehicles.some(
-      (vehicle) => vehicle.id === id
-    );
-
-    if (!vehicleExists) {
-      console.warn(
-        `Cannot set active vehicle. Vehicle "${id}" does not exist.`
-      );
-
-      return;
-    }
-
-    setActiveVehicleIdState(id);
-  };
-
-  return (
-    <VehicleContext.Provider
-      value={{
+  const deleteVehicle = (id: string) => {
+    if (!data.vehicles.some((vehicle) => vehicle.id === id)) return;
+    change((previous) => {
+      const vehicles = previous.vehicles.filter((vehicle) => vehicle.id !== id);
+      return {
         vehicles,
-        activeVehicleId,
-        activeVehicle,
-        addVehicle,
-        updateVehicle,
-        deleteVehicle,
-        setActiveVehicleId,
-      }}
-    >
-      {children}
-    </VehicleContext.Provider>
-  );
+        services: previous.services.filter((service) => service.vehicleId !== id),
+        activeVehicleId: previous.activeVehicleId === id
+          ? vehicles[0]?.id ?? null : previous.activeVehicleId,
+      };
+    });
+    window.dispatchEvent(new CustomEvent("xtrail:vehicle-deleted", {
+      detail: { vehicleId: id, userId: currentUserId },
+    }));
+  };
+
+  return <VehicleContext.Provider value={{
+    vehicles: data.vehicles,
+    activeVehicleId: data.activeVehicleId,
+    activeVehicle: data.vehicles.find((vehicle) => vehicle.id === data.activeVehicleId) ?? null,
+    addVehicle, updateVehicle, deleteVehicle, setActiveVehicleId: selectVehicle,
+  }}>{children}</VehicleContext.Provider>;
 }
 
 export function useVehicles() {

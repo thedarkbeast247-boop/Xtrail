@@ -8,15 +8,28 @@ interface RequireAuthProps {
 }
 
 export function RequireAuth({ children }: RequireAuthProps) {
-  const { isAuthenticated } = useUserAccess();
+  const { isAuthenticated, isAuthLoading } = useUserAccess();
   const location = useLocation();
+
+  if (isAuthLoading) {
+    return (
+      <div
+        className="flex min-h-screen items-center justify-center bg-neutral-950 p-6 text-white"
+        role="status"
+      >
+        Loading your account…
+      </div>
+    );
+  }
 
   if (!isAuthenticated) {
     return (
       <Navigate
         to="/login"
         replace
-        state={{ from: location.pathname }}
+        state={{
+          from: `${location.pathname}${location.search}`,
+        }}
       />
     );
   }

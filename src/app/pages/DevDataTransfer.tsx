@@ -15,6 +15,7 @@ import { Button } from "../components/ui/button";
 import { useNotification } from "../context/NotificationContext";
 import { useUserAccess } from "../context/UserAccessContext";
 import { isGlobalAdmin } from "../lib/accessControl";
+import { ACCOUNT_STORAGE_PREFIX } from "../lib/accountGarageStorage";
 
 import {
   clearDurableVehicles,
@@ -49,7 +50,10 @@ function getXTrailStorageSnapshot(): Record<string, string> {
 
     if (!key) continue;
 
-    if (key.startsWith(XTRAIL_STORAGE_PREFIX)) {
+    if (
+      key.startsWith(XTRAIL_STORAGE_PREFIX) &&
+      !key.startsWith(ACCOUNT_STORAGE_PREFIX)
+    ) {
       const value = localStorage.getItem(key);
 
       if (value !== null) {
@@ -359,11 +363,19 @@ export function DevDataTransfer() {
     return entries.length;
   };
 
-  const applyImportPayload = async (
-    payload: XTrailDataExport
-  ) => {
-    const backup =
-      await buildExportPayload();
+    const applyImportPayload = async (
+      payload: XTrailDataExport
+    ) => {
+      const legacyImportEnabled = false;
+
+      if (!legacyImportEnabled) {
+        throw new Error(
+          "Legacy import is unavailable during account-data migration. No data was changed."
+        );
+      }
+
+      const backup =
+        await buildExportPayload();
 
     try {
       const importedCount =
@@ -470,7 +482,21 @@ export function DevDataTransfer() {
 
   const handleClearLocalData = async () => {
     if (!ensureOwnerAccess()) return;
-    if (!clearArmed) {
+
+    const legacyClearEnabled = false;
+
+    if (!legacyClearEnabled) {
+      showNotification({
+        title: "Legacy clearing unavailable",
+        message:
+          "Existing records are being preserved during account-data migration. No data was removed.",
+        variant: "info",
+      });
+
+      return;
+    }
+
+      if (!clearArmed) {
       setClearArmed(true);
 
       showNotification({
@@ -550,7 +576,7 @@ export function DevDataTransfer() {
           <div>
             <h1 className="text-xl font-semibold">Data Transfer</h1>
               <p className="text-sm text-neutral-400">
-                Move local XTrail data between desktop and phone.
+                Legacy backup export. Import and clearing are paused during account-data migration.
               </p>
           </div>
         </div>
@@ -573,7 +599,7 @@ export function DevDataTransfer() {
               </p>
               <p className="mt-2 text-xs text-neutral-500">
                 The desktop browser and Android app do not share localStorage. This
-                tool copies your local data manually until the backend is added.
+                tool exports legacy device data only. Account-specific Garage data is stored separately.
               </p>
             </div>
           </div>

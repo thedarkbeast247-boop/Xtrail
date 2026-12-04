@@ -49,6 +49,7 @@ import { devToolsEnabled } from "../lib/devTools";
 export function Profile() {
   const { currentUserAccess, signOut } = useUserAccess();
   const { showNotification } = useNotification();
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const canOpenAdminArea = canAccessAdminArea(currentUserAccess);
   const isOwnerAccount = isGlobalAdmin(currentUserAccess);
 
@@ -1094,19 +1095,31 @@ export function Profile() {
           <Button
             type="button"
             variant="outline"
-            onClick={() => {
-              signOut();
+            disabled={isSigningOut}
+            onClick={async () => {
+              if (isSigningOut) return;
 
-              showNotification({
-                title: "Signed out",
-                message: "You have been signed out of XTrail.",
-                variant: "info",
-              });
+              setIsSigningOut(true);
+
+              try {
+                await signOut();
+              } catch (error) {
+                showNotification({
+                  title: "Sign-out failed",
+                  message:
+                    error instanceof Error
+                      ? error.message
+                      : "Unable to sign out. Please try again.",
+                  variant: "error",
+                });
+              } finally {
+                setIsSigningOut(false);
+              }
             }}
             className="w-full border-neutral-700 text-neutral-300 hover:bg-neutral-800"
           >
             <LogOut className="w-4 h-4 mr-2" />
-            Sign Out
+            {isSigningOut ? "Signing out…" : "Sign Out"}
           </Button>
         </div>
       </div>

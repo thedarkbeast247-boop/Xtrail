@@ -2,16 +2,11 @@ import {
   createContext,
   useContext,
   useEffect,
-  useMemo,
   useState,
+  useRef,
   type ReactNode,
 } from "react";
-
-import {
-  canGrantManualAccess,
-  canManageRoles,
-  canRemoveManualAccess,
-} from "../lib/accessControl";
+import type { Session } from "@supabase/supabase-js";
 
 import type {
   AppPlan,
@@ -21,18 +16,39 @@ import type {
   UserAccessProfile,
 } from "../types/access";
 
+import {
+  signInWithEmailPassword,
+  signInWithGoogle as startGoogleSignIn,
+  signOutFromSupabase,
+} from "../lib/auth";
+import { supabase } from "../lib/supabase";
+import { loadUserAccessFromSupabase } from "../lib/userAccessApi";
+import { isConnectionError, withConnectionTimeout } from "../lib/connectionState";
+import {
+  beginDeviceSignIn, deviceAccessLocked, lockOfflineAccess,
+  offlineProfile, readOfflineAccess, rememberOnlineAccess,
+} from "../lib/offlineAccessStorage";
+
 interface UserAccessContextValue {
   currentUserId: string;
   currentUserAccess: UserAccessProfile;
   users: UserAccessProfile[];
 
-  switchCurrentUser: (userId: string) => void;
-
   isAuthenticated: boolean;
-  signInWithEmail: (email: string, password: string) => void;
-  signOut: () => void;
+  isAuthLoading: boolean;
+  isOfflineAccess: boolean;
 
-  updateCurrentUserAccess: (updates: Partial<UserAccessProfile>) => void;
+  signInWithEmail: (
+    email: string,
+    password: string
+  ) => Promise<void>;
+  signInWithGoogle: () => Promise<void>;
+  signOut: () => Promise<void>;
+
+  switchCurrentUser: (userId: string) => void;
+  updateCurrentUserAccess: (
+    updates: Partial<UserAccessProfile>
+  ) => void;
   updateUserAccess: (
     userId: string,
     updates: Partial<UserAccessProfile>
@@ -41,7 +57,10 @@ interface UserAccessContextValue {
   setUserRole: (userId: string, role: AppRole) => void;
   setUserPlan: (userId: string, plan: AppPlan) => void;
 
-  grantManualFullAccess: (userId: string, reason?: string) => void;
+  grantManualFullAccess: (
+    userId: string,
+    reason?: string
+  ) => void;
   removeManualFullAccess: (userId: string) => void;
 
   markProAccessEnded: (
@@ -57,159 +76,17 @@ interface UserAccessContextValue {
   clearProAccessReview: (userId: string) => void;
 }
 
-const now = new Date().toISOString();
-
-function getEmptyFreePlanSelections(): FreePlanSelections {
-  return {
-    vehicleIds: [],
-    savedTrailIds: [],
-    rideIds: [],
-    completedTrailIds: [],
-  };
-}
-
-function getDefaultProAccessState() {
-  return {
-    proAccessEndedReason: null,
-    proAccessEndedAt: null,
-    proAccessDataDeleteAfter: null,
-    proAccessReviewStatus: "not_required" as const,
-    proAccessReviewedAt: null,
-    freePlanSelections: getEmptyFreePlanSelections(),
-  };
-}
-
-function withProAccessDefaults(user: UserAccessProfile): UserAccessProfile {
-  return {
-    ...user,
-    proAccessEndedReason: user.proAccessEndedReason ?? null,
-    proAccessEndedAt: user.proAccessEndedAt ?? null,
-    proAccessDataDeleteAfter: null,
-    proAccessReviewStatus: user.proAccessReviewStatus ?? "not_required",
-    proAccessReviewedAt: user.proAccessReviewedAt ?? null,
-    freePlanSelections: {
-      vehicleIds: user.freePlanSelections?.vehicleIds ?? [],
-      savedTrailIds: user.freePlanSelections?.savedTrailIds ?? [],
-      rideIds: user.freePlanSelections?.rideIds ?? [],
-      completedTrailIds: user.freePlanSelections?.completedTrailIds ?? [],
-    },
-  };
-}
-
-const ownerAccessProfile: UserAccessProfile = {
-  id: "owner-rudie-maartens",
-  email: "rudie@xtrail.app",
-  displayName: "Rudie Maartens",
-
-  role: "global_admin",
-  plan: "free",
-  subscriptionStatus: "none",
-  accountStatus: "active",
-
-  manualFullAccess: false,
-  manualFullAccessReason: "",
-
-  contributorStatus: "none",
-  contributorAccessActive: false,
-  contributorTrailsRequiredPerMonth: 3,
-  contributorTrailsSubmittedThisMonth: 0,
-  contributorTrailsApprovedThisMonth: 0,
-
-  trustLevel: 4,
-
-  twoFactorEnabled: true,
-  twoFactorRequired: true,
-
-  twoFactorRequiredOnFirstLogin: true,
-  twoFactorRequiredForNewDevice: true,
-  twoFactorRequiredForSensitiveActions: true,
-
-  trustedDeviceIds: [],
-  lastTwoFactorVerifiedAt: "",
-
-  createdAt: now,
-  updatedAt: now,
-
-  ...getDefaultProAccessState(),
-};
-
-
-
-const OWNER_USER_ID = ownerAccessProfile.id;
-
-const OWNER_PROTECTED_FIELDS: (keyof UserAccessProfile)[] = [
-  "id",
-  "email",
-  "displayName",
-  "role",
-  "plan",
-  "subscriptionStatus",
-  "accountStatus",
-  "manualFullAccess",
-  "manualFullAccessReason",
-  "manualFullAccessGrantedBy",
-  "manualFullAccessGrantedAt",
-  "contributorStatus",
-  "contributorAccessActive",
-  "trustLevel",
-  "twoFactorRequired",
-  "twoFactorRequiredOnFirstLogin",
-  "twoFactorRequiredForNewDevice",
-  "twoFactorRequiredForSensitiveActions",
-];
-
-function isOwnerUser(userId: string) {
-  return userId === OWNER_USER_ID;
-}
-
-function hasProtectedOwnerUpdate(updates: Partial<UserAccessProfile>) {
-  return OWNER_PROTECTED_FIELDS.some((field) => field in updates);
-}
-
-function lockOwnerProfile(user: UserAccessProfile): UserAccessProfile {
-  return {
-    ...user,
-
-    id: ownerAccessProfile.id,
-    email: ownerAccessProfile.email,
-    displayName: ownerAccessProfile.displayName,
-
-    role: "global_admin",
-    plan: "free",
-    subscriptionStatus: "none",
-    accountStatus: "active",
-
-    manualFullAccess: false,
-    manualFullAccessReason: "",
-    manualFullAccessGrantedBy: "",
-    manualFullAccessGrantedAt: "",
-
-    contributorStatus: "none",
-    contributorAccessActive: false,
-
-    trustLevel: 4,
-
-    twoFactorEnabled: true,
-    twoFactorRequired: true,
-    twoFactorRequiredOnFirstLogin: true,
-    twoFactorRequiredForNewDevice: true,
-    twoFactorRequiredForSensitiveActions: true,
-    trustedDeviceIds: user.trustedDeviceIds ?? [],
-    lastTwoFactorVerifiedAt: user.lastTwoFactorVerifiedAt ?? "",
-
-    ...getDefaultProAccessState(),
-  };
-}
-
-const demoFreeUser: UserAccessProfile = {
-  id: "demo-free-user",
-  email: "freeuser@xtrail.app",
-  displayName: "Free User",
+// Compatibility value for screens rendered while signed out.
+// This identity has no access and is never saved as a real user.
+const signedOutAccess: UserAccessProfile = {
+  id: "",
+  email: "",
+  displayName: "",
 
   role: "user",
   plan: "free",
   subscriptionStatus: "none",
-  accountStatus: "active",
+  accountStatus: "disabled",
 
   manualFullAccess: false,
   manualFullAccessReason: "",
@@ -224,486 +101,262 @@ const demoFreeUser: UserAccessProfile = {
 
   twoFactorEnabled: false,
   twoFactorRequired: false,
-
   twoFactorRequiredOnFirstLogin: false,
   twoFactorRequiredForNewDevice: false,
   twoFactorRequiredForSensitiveActions: false,
-
   trustedDeviceIds: [],
   lastTwoFactorVerifiedAt: "",
 
-  createdAt: now,
-  updatedAt: now,
+  proAccessEndedReason: null,
+  proAccessEndedAt: null,
+  proAccessDataDeleteAfter: null,
+  proAccessReviewStatus: "not_required",
+  proAccessReviewedAt: null,
 
-  ...getDefaultProAccessState(),
+  freePlanSelections: {
+    vehicleIds: [],
+    savedTrailIds: [],
+    rideIds: [],
+    completedTrailIds: [],
+  },
+
+  createdAt: "",
+  updatedAt: "",
 };
 
-const demoPaidUser: UserAccessProfile = {
-  id: "demo-paid-user",
-  email: "paiduser@xtrail.app",
-  displayName: "Paid User",
-
-  role: "user",
-  plan: "paid",
-  subscriptionStatus: "active",
-  accountStatus: "active",
-
-  manualFullAccess: false,
-  manualFullAccessReason: "",
-
-  contributorStatus: "none",
-  contributorAccessActive: false,
-  contributorTrailsRequiredPerMonth: 3,
-  contributorTrailsSubmittedThisMonth: 0,
-  contributorTrailsApprovedThisMonth: 0,
-
-  trustLevel: 1,
-
-  twoFactorEnabled: false,
-  twoFactorRequired: false,
-
-  twoFactorRequiredOnFirstLogin: false,
-  twoFactorRequiredForNewDevice: false,
-  twoFactorRequiredForSensitiveActions: false,
-
-  trustedDeviceIds: [],
-  lastTwoFactorVerifiedAt: "",
-
-  createdAt: now,
-  updatedAt: now,
-
-  ...getDefaultProAccessState(),
-};
-
-const demoContributorUser: UserAccessProfile = {
-  id: "demo-contributor-user",
-  email: "contributor@xtrail.app",
-  displayName: "Contributor User",
-
-  role: "contributor",
-  plan: "free",
-  subscriptionStatus: "none",
-  accountStatus: "active",
-
-  manualFullAccess: false,
-  manualFullAccessReason: "",
-
-  contributorStatus: "active",
-  contributorAccessActive: true,
-  contributorTrailsRequiredPerMonth: 3,
-  contributorTrailsSubmittedThisMonth: 3,
-  contributorTrailsApprovedThisMonth: 3,
-
-  trustLevel: 2,
-
-  twoFactorEnabled: false,
-  twoFactorRequired: false,
-
-  twoFactorRequiredOnFirstLogin: false,
-  twoFactorRequiredForNewDevice: false,
-  twoFactorRequiredForSensitiveActions: true,
-
-  trustedDeviceIds: [],
-  lastTwoFactorVerifiedAt: "",
-
-  createdAt: now,
-  updatedAt: now,
-
-  ...getDefaultProAccessState(),
-};
-
-const demoAdminUser: UserAccessProfile = {
-  id: "demo-admin-user",
-  email: "admin@xtrail.app",
-  displayName: "Admin User",
-
-  role: "admin",
-  plan: "free",
-  subscriptionStatus: "none",
-  accountStatus: "active",
-
-  manualFullAccess: false,
-  manualFullAccessReason: "",
-
-  contributorStatus: "none",
-  contributorAccessActive: false,
-  contributorTrailsRequiredPerMonth: 3,
-  contributorTrailsSubmittedThisMonth: 0,
-  contributorTrailsApprovedThisMonth: 0,
-
-  trustLevel: 3,
-
-  twoFactorEnabled: true,
-  twoFactorRequired: true,
-
-  twoFactorRequiredOnFirstLogin: true,
-  twoFactorRequiredForNewDevice: true,
-  twoFactorRequiredForSensitiveActions: true,
-
-  trustedDeviceIds: [],
-  lastTwoFactorVerifiedAt: "",
-
-  createdAt: now,
-  updatedAt: now,
-
-  ...getDefaultProAccessState(),
-};
-
-const defaultAccessProfiles = [
-  ownerAccessProfile,
-  demoFreeUser,
-  demoPaidUser,
-  demoContributorUser,
-  demoAdminUser,
-];
-
-const USER_ACCESS_STORAGE_KEY = "xtrail-user-access-profiles";
-const CURRENT_USER_STORAGE_KEY = "xtrail-current-user-id";
-const AUTH_STORAGE_KEY = "xtrail-authenticated";
-
-function getInitialUserAccessProfiles() {
-  if (typeof window === "undefined") {
-    return defaultAccessProfiles.map(withProAccessDefaults);
-  }
-
-  const storedProfiles = window.localStorage.getItem(USER_ACCESS_STORAGE_KEY);
-
-  if (!storedProfiles) {
-    return defaultAccessProfiles.map(withProAccessDefaults);
-  }
-
-  try {
-    const parsedProfiles = JSON.parse(storedProfiles) as UserAccessProfile[];
-
-    const storedOwner = parsedProfiles.find(
-      (user) => user.id === ownerAccessProfile.id
-    );
-
-    const lockedOwnerProfile = lockOwnerProfile(
-      withProAccessDefaults({
-        ...ownerAccessProfile,
-        ...(storedOwner ?? {}),
-        updatedAt: new Date().toISOString(),
-      })
-    );
-
-      const otherProfiles = parsedProfiles
-      .filter((user) => user.id !== ownerAccessProfile.id)
-      .map((user) => {
-        const normalizedUser = withProAccessDefaults(user);
-
-        return {
-          ...normalizedUser,
-          twoFactorRequiredOnFirstLogin:
-            normalizedUser.twoFactorRequiredOnFirstLogin ?? false,
-          twoFactorRequiredForNewDevice:
-            normalizedUser.twoFactorRequiredForNewDevice ?? false,
-          twoFactorRequiredForSensitiveActions:
-            normalizedUser.twoFactorRequiredForSensitiveActions ?? false,
-          trustedDeviceIds: normalizedUser.trustedDeviceIds ?? [],
-          lastTwoFactorVerifiedAt: normalizedUser.lastTwoFactorVerifiedAt ?? "",
-        };
-      });
-
-    const missingDefaultProfiles = defaultAccessProfiles.filter((defaultUser) => {
-      if (defaultUser.id === ownerAccessProfile.id) return false;
-
-      return !otherProfiles.some((user) => user.id === defaultUser.id);
-    });
-
-    return [
-      lockedOwnerProfile,
-      ...otherProfiles,
-      ...missingDefaultProfiles.map(withProAccessDefaults),
-    ];
-  } catch (error) {
-    console.error("Failed to load user access profiles:", error);
-    return defaultAccessProfiles.map(withProAccessDefaults);
-  }
+interface LoadedAccess {
+  userId: string;
+  profile: UserAccessProfile | null;
+  error: string | null;
+  offline: boolean;
 }
 
-function getInitialCurrentUserId(users: UserAccessProfile[]) {
-  if (typeof window === "undefined") {
-    return ownerAccessProfile.id;
-  }
+const PROJECT = import.meta.env.VITE_SUPABASE_URL!.trim();
+const UserAccessContext = createContext<UserAccessContextValue | undefined>(undefined);
 
-  const storedUserId = window.localStorage.getItem(CURRENT_USER_STORAGE_KEY);
-
-  if (storedUserId && users.some((user) => user.id === storedUserId)) {
-    return storedUserId;
-  }
-
-  return ownerAccessProfile.id;
+function backendActionRequired(): never {
+  throw new Error("This action is not connected to the backend yet. No changes were made.");
 }
-
-const UserAccessContext = createContext<UserAccessContextValue | undefined>(
-  undefined
-);
+function messageFromError(error: unknown): string {
+  return error instanceof Error ? error.message : "Unable to load your account.";
+}
+function needsSignIn(error: unknown): boolean {
+  return /jwt expired|invalid jwt|refresh token|session missing|auth session missing/i.test(messageFromError(error));
+}
 
 export function UserAccessProvider({ children }: { children: ReactNode }) {
-  const [users, setUsers] = useState<UserAccessProfile[]>(
-    getInitialUserAccessProfiles
-  );
+  const [session, setSession] = useState<Session | null>(null);
+  const [sessionReady, setSessionReady] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [loadedAccess, setLoadedAccess] = useState<LoadedAccess | null>(null);
+  const [remembered, setRemembered] = useState<UserAccessProfile | null>(() => readOfflineAccess(PROJECT, signedOutAccess));
+  const [online, setOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine !== false);
+  const [refresh, setRefresh] = useState(0);
+  const [cacheWarning, setCacheWarning] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const locked = useRef(deviceAccessLocked(PROJECT));
+  const authAttempt = useRef(false);
+  const rememberedRef = useRef(remembered);
+  rememberedRef.current = remembered;
+  const identityRef = useRef(remembered?.id ?? "");
 
-  const [currentUserId, setCurrentUserId] = useState(() =>
-    getInitialCurrentUserId(users)
-  );
-
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    if (typeof window === "undefined") return true;
-
-    return window.localStorage.getItem(AUTH_STORAGE_KEY) !== "false";
-  });
-
-  useEffect(() => {
-    window.localStorage.setItem(USER_ACCESS_STORAGE_KEY, JSON.stringify(users));
-  }, [users]);
-
-  useEffect(() => {
-    window.localStorage.setItem(CURRENT_USER_STORAGE_KEY, currentUserId);
-  }, [currentUserId]);
-
-  useEffect(() => {
-    window.localStorage.setItem(
-      AUTH_STORAGE_KEY,
-      isAuthenticated ? "true" : "false"
-    );
-  }, [isAuthenticated]);
-
-  const currentUserAccess =
-    users.find((user) => user.id === currentUserId) ?? ownerAccessProfile;
-
-  const updateUserAccess = (
-    userId: string,
-    updates: Partial<UserAccessProfile>
-  ) => {
-    if (isOwnerUser(userId) && hasProtectedOwnerUpdate(updates)) {
-      throw new Error(
-        "The Global Admin / Owner account is protected and cannot be changed."
-      );
-    }
-
-    setUsers((prev) =>
-      prev.map((user) => {
-        if (user.id !== userId) return user;
-
-        const updatedUser = {
-          ...user,
-          ...updates,
-          updatedAt: new Date().toISOString(),
-        };
-
-        if (isOwnerUser(userId)) {
-          return lockOwnerProfile(updatedUser);
-        }
-
-        return updatedUser;
-      })
-    );
+  const forgetLocalIdentity = () => {
+    // The marker contains no ride or Garage data.
+    lockOfflineAccess(PROJECT);
+    rememberedRef.current = null;
+    setRemembered(null);
   };
 
-    const markProAccessEnded = (
-    userId: string,
-    reason: ProAccessEndedReason
-  ) => {
-    if (isOwnerUser(userId)) {
-      throw new Error("The Global Admin / Owner plan cannot be downgraded.");
-    }
-
-    updateUserAccess(userId, {
-      plan: "free",
-      subscriptionStatus:
-        reason === "subscription_cancelled"
-          ? "cancelled"
-          : reason === "manual_downgrade"
-          ? "none"
-          : "past_due",
-      proAccessEndedReason: reason,
-      proAccessEndedAt: new Date().toISOString(),
-      proAccessDataDeleteAfter: null,
-      proAccessReviewStatus: "needs_review",
-      proAccessReviewedAt: null,
-    });
-  };
-
-  const reviewFreePlanSelections = (
-    userId: string,
-    selections: FreePlanSelections
-  ) => {
-    const user = users.find((item) => item.id === userId);
-
-    if (!user) {
-      throw new Error("User does not exist.");
-    }
-
-    if (user.proAccessReviewStatus !== "needs_review") {
-      if (
-        user.proAccessReviewStatus === "reviewed" ||
-        user.proAccessReviewedAt
-      ) {
-        throw new Error(
-          "Your Free Plan selections are already locked. Subscribe to the Pro Plan to unlock all of your items."
-        );
+  useEffect(() => {
+    let active = true;
+    let receivedAuthEvent = false;
+    let reading = false;
+    const accept = (nextSession: Session | null) => {
+      if (!active || locked.current) return;
+      const prior = rememberedRef.current;
+      if (nextSession && prior && nextSession.user.id !== prior.id) {
+        // Never leave account A as fallback while account B is being checked.
+        try { beginDeviceSignIn(PROJECT); } catch {}
+        rememberedRef.current = null;
+        setRemembered(null);
       }
+      identityRef.current = nextSession?.user.id ?? rememberedRef.current?.id ?? "";
+      setSession(nextSession);
+      setSessionError(null);
+      setActionError(null);
+      setSessionReady(true);
+    };
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!active) return;
+      receivedAuthEvent = true;
+      if (event === "SIGNED_IN" && authAttempt.current) {
+        try { beginDeviceSignIn(PROJECT); locked.current = false; }
+        catch (error) { setSessionError(messageFromError(error)); return; }
+      }
+      if (locked.current) { setSessionReady(true); return; }
+      // A lost/expired cloud session does not erase an explicitly remembered
+      // local account. Cloud writes still need valid Supabase authentication.
+      accept(nextSession);
+    });
 
-      throw new Error(
-        "Plan Review is not currently available for this account."
-      );
+    const readSession = async (initial = false) => {
+      if (reading || locked.current) { if (active) setSessionReady(true); return; }
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        if (active) setSessionReady(true);
+        return;
+      }
+      reading = true;
+      try {
+        const result = await withConnectionTimeout(supabase.auth.getSession());
+        if (!active || (initial && receivedAuthEvent)) return;
+        if (result.error) throw result.error;
+        accept(result.data.session);
+        setRefresh(value => value + 1);
+      } catch (error) {
+        if (active && !(initial && receivedAuthEvent)) {
+          setSessionError(messageFromError(error));
+          setSessionReady(true);
+        }
+      } finally { reading = false; }
+    };
+    const onOnline = () => { setOnline(true); void readSession(); setRefresh(value => value + 1); };
+    const onOffline = () => { setOnline(false); };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key?.startsWith("xtrail:offline-access:v1:") && deviceAccessLocked(PROJECT)) {
+        locked.current = true;
+        rememberedRef.current = null;
+        setRemembered(null); setSession(null); setLoadedAccess(null); setSessionReady(true);
+      }
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("storage", onStorage);
+    void readSession(true);
+    return () => {
+      active = false; subscription.unsubscribe();
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  const authUser = session?.user ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    if (!authUser || locked.current) { setLoadedAccess(null); return; }
+    const userId = authUser.id;
+    if (!online) {
+      const local = rememberedRef.current;
+      setLoadedAccess(local?.id === userId
+        ? { userId, profile: local, error: null, offline: true } : null);
+      return;
     }
-
-    updateUserAccess(userId, {
-      freePlanSelections: selections,
-      proAccessReviewStatus: "reviewed",
-      proAccessReviewedAt: new Date().toISOString(),
+    // Keep a matching existing result while revalidating in the background.
+    // On the first online opening, wait for this request before mounting Garage.
+    void withConnectionTimeout(loadUserAccessFromSupabase(authUser)).then(profile => {
+      if (cancelled || locked.current || identityRef.current !== userId) return;
+      if (profile.id !== userId || profile.accountStatus !== "active") {
+        throw new Error("This account is not active.");
+      }
+      try {
+        rememberOnlineAccess(PROJECT, profile);
+        const cached = offlineProfile(profile);
+        rememberedRef.current = cached; setRemembered(cached); setCacheWarning(null);
+      } catch {
+        setCacheWarning("Account access works online, but this browser could not remember it for offline use.");
+      }
+      setLoadedAccess({ userId, profile, error: null, offline: false });
+    }).catch((error: unknown) => {
+      if (cancelled || locked.current || identityRef.current !== userId) return;
+      const cached = rememberedRef.current;
+      if ((isConnectionError(error) || needsSignIn(error)) && cached?.id === userId) {
+        setLoadedAccess({ userId, profile: cached, error: null, offline: true });
+        return;
+      }
+      if (!isConnectionError(error) && !needsSignIn(error)) {
+        // An explicit server denial/disabled account must not become offline access.
+        try { forgetLocalIdentity(); } catch {}
+        rememberedRef.current = null; setRemembered(null);
+      }
+      setLoadedAccess({ userId, profile: null, error: messageFromError(error), offline: false });
     });
+    return () => { cancelled = true; };
+  }, [authUser?.id, session?.access_token, online, refresh]);
+
+  const allowCached = !online || Boolean(sessionError) ||
+    (sessionReady && !authUser) || loadedAccess?.offline === true;
+  const cached = !locked.current && allowCached && remembered && (!authUser || authUser.id === remembered.id)
+    ? remembered : null;
+  const loaded = authUser && loadedAccess?.userId === authUser.id ? loadedAccess : null;
+  const current = loaded ?? (cached ? { userId: cached.id, profile: cached, error: null, offline: true } : null);
+  const isAuthLoading = !current && (!sessionReady || Boolean(authUser && !loaded));
+  const accountError = loaded?.error ?? (!current ? sessionError : null);
+  const isOfflineAccess = Boolean(current?.profile && (current.offline || !online || !session));
+  const currentUserAccess = current?.profile
+    ? (isOfflineAccess ? offlineProfile(current.profile) : current.profile) : signedOutAccess;
+  const isAuthenticated = Boolean(!locked.current && current?.profile && !accountError);
+
+  const signOut = async () => {
+    // A durable sign-out marker prevents an expired SDK session from silently
+    // reopening cached access on restart. It does not remove pending rides.
+    forgetLocalIdentity();
+    locked.current = true;
+    identityRef.current = "";
+    setSession(null); setLoadedAccess(null); setSessionError(null); setSessionReady(true);
+    try { await signOutFromSupabase(); }
+    catch { /* Local access is locked even when remote sign-out is unreachable. */ }
+  };
+  const signInWithEmail = async (email: string, password: string) => {
+    authAttempt.current = true;
+    try {
+      await signInWithEmailPassword(email, password);
+      beginDeviceSignIn(PROJECT); locked.current = false;
+      const result = await withConnectionTimeout(supabase.auth.getSession());
+      if (result.error) throw result.error;
+      identityRef.current = result.data.session?.user.id ?? "";
+      setSession(result.data.session); setSessionError(null); setSessionReady(true); setRefresh(v => v + 1);
+    } finally { authAttempt.current = false; }
+  };
+  const signInWithGoogle = async () => {
+    // OAuth returns through a full-page redirect; an explicit new attempt may
+    // unlock local sign-out, but no account is remembered until server checks pass.
+    beginDeviceSignIn(PROJECT); locked.current = false; authAttempt.current = true;
+    try { await startGoogleSignIn(); }
+    finally { authAttempt.current = false; }
   };
 
-  const clearProAccessReview = (userId: string) => {
-    updateUserAccess(userId, {
-      ...getDefaultProAccessState(),
-      plan: "paid",
-      subscriptionStatus: "active",
-    });
+  const value: UserAccessContextValue = {
+    currentUserId: isAuthenticated ? currentUserAccess.id : "",
+    currentUserAccess, users: isAuthenticated ? [currentUserAccess] : [],
+    isAuthenticated, isAuthLoading, isOfflineAccess,
+    signInWithEmail, signInWithGoogle, signOut,
+    switchCurrentUser: backendActionRequired, updateCurrentUserAccess: backendActionRequired,
+    updateUserAccess: backendActionRequired, setUserRole: backendActionRequired,
+    setUserPlan: backendActionRequired, grantManualFullAccess: backendActionRequired,
+    removeManualFullAccess: backendActionRequired, markProAccessEnded: backendActionRequired,
+    reviewFreePlanSelections: backendActionRequired, clearProAccessReview: backendActionRequired,
   };
-
-  const value = useMemo<UserAccessContextValue>(
-    () => ({
-      currentUserId,
-      currentUserAccess,
-      users,
-
-      switchCurrentUser: (userId) => {
-        const userExists = users.some((user) => user.id === userId);
-
-        if (!userExists) {
-          throw new Error("User does not exist.");
-        }
-
-        setCurrentUserId(userId);
-      },
-
-      isAuthenticated,
-
-      signInWithEmail: (email, password) => {
-        if (!email.trim()) {
-          throw new Error("Email is required.");
-        }
-
-        if (!password.trim()) {
-          throw new Error("Password is required.");
-        }
-
-        const matchedUser = users.find(
-          (user) => user.email.toLowerCase() === email.trim().toLowerCase()
-        );
-
-        if (!matchedUser) {
-          throw new Error("No user found with that email.");
-        }
-
-        if (matchedUser.accountStatus !== "active") {
-          throw new Error("This account is not active.");
-        }
-
-        setCurrentUserId(matchedUser.id);
-        setIsAuthenticated(true);
-      },
-
-      signOut: () => {
-        setIsAuthenticated(false);
-      },
-
-      updateCurrentUserAccess: (updates) => {
-        updateUserAccess(currentUserAccess.id, updates);
-      },
-
-      updateUserAccess,
-
-      setUserRole: (userId, role) => {
-        if (!canManageRoles(currentUserAccess)) {
-          throw new Error("Only the Global Admin / Owner can manage roles.");
-        }
-
-        if (userId === ownerAccessProfile.id && role !== "global_admin") {
-          throw new Error("The owner account cannot be downgraded.");
-        }
-
-        updateUserAccess(userId, { role });
-      },
-
-        setUserPlan: (userId, plan) => {
-        if (isOwnerUser(userId)) {
-          throw new Error("The Global Admin / Owner plan cannot be changed.");
-        }
-
-        if (plan === "paid") {
-          updateUserAccess(userId, {
-            ...getDefaultProAccessState(),
-            plan: "paid",
-            subscriptionStatus: "active",
-          });
-
-          return;
-        }
-
-        markProAccessEnded(userId, "manual_downgrade");
-      },
-
-      grantManualFullAccess: (userId, reason = "") => {
-        if (!canGrantManualAccess(currentUserAccess)) {
-          throw new Error("You do not have permission to grant full access.");
-        }
-
-        if (isOwnerUser(userId)) {
-          throw new Error(
-            "The Global Admin / Owner already has protected full access."
-          );
-        }
-
-        updateUserAccess(userId, {
-          manualFullAccess: true,
-          manualFullAccessReason: reason,
-          manualFullAccessGrantedBy: currentUserAccess.id,
-          manualFullAccessGrantedAt: new Date().toISOString(),
-        });
-      },
-
-      removeManualFullAccess: (userId) => {
-        if (!canRemoveManualAccess(currentUserAccess)) {
-          throw new Error("You do not have permission to remove full access.");
-        }
-
-        if (isOwnerUser(userId)) {
-          throw new Error("Owner access cannot be removed.");
-        }
-
-        updateUserAccess(userId, {
-          manualFullAccess: false,
-          manualFullAccessReason: "",
-          manualFullAccessGrantedBy: "",
-          manualFullAccessGrantedAt: "",
-        });
-      },
-      markProAccessEnded,
-      reviewFreePlanSelections,
-      clearProAccessReview,
-    }),
-    [currentUserId, currentUserAccess, users, isAuthenticated]
-  );
-
-  return (
-    <UserAccessContext.Provider value={value}>
-      {children}
-    </UserAccessContext.Provider>
-  );
+  if (isAuthLoading) return <div role="status" className="min-h-screen bg-neutral-950 p-6 text-white">Loading your account…</div>;
+  if (accountError) return <div className="min-h-screen bg-neutral-950 p-6 text-white"><div className="mx-auto max-w-md space-y-4">
+    <h1 className="text-xl font-semibold">Could not load your account</h1>
+    <p>{accountError}</p>{actionError && <p role="alert">{actionError}</p>}
+    <button className="block rounded-xl bg-red-600 px-4 py-3" onClick={() => window.location.reload()}>Try again</button>
+    <button className="block rounded-xl border border-neutral-700 px-4 py-3" onClick={() => { void signOut().catch(e => setActionError(messageFromError(e))); }}>Sign out</button>
+  </div></div>;
+  return <UserAccessContext.Provider value={value}>
+    {isOfflineAccess && <div role="status" className="bg-amber-950 p-2 text-center text-xs text-amber-100">
+      Using this account’s saved device data. Cloud access will be checked when a connection returns.
+      <a className="ml-3 underline" href="/login">Sign in to sync</a>
+      <button className="ml-3 underline" onClick={() => { void signOut().catch(e => setActionError(messageFromError(e))); }}>Sign out</button>
+    </div>}
+    {cacheWarning && <div role="alert" className="bg-amber-950 p-2 text-center text-xs text-amber-100">{cacheWarning}</div>}
+    {actionError && <div role="alert" className="bg-red-950 p-2 text-center text-xs text-red-100">{actionError}</div>}
+    {children}
+  </UserAccessContext.Provider>;
 }
 
 export function useUserAccess() {
   const context = useContext(UserAccessContext);
-
-  if (!context) {
-    throw new Error("useUserAccess must be used inside UserAccessProvider");
-  }
-
+  if (!context) throw new Error("useUserAccess must be used inside UserAccessProvider");
   return context;
 }

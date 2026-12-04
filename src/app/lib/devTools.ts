@@ -1,1 +1,1 @@
-export const devToolsEnabled = import.meta.env.DEV;
+export const devToolsEnabled = false;

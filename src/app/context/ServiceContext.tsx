@@ -1,13 +1,6 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import type { Service } from "../types/service";
-import { loadServices, saveServices } from "../lib/storage";
+import { useGarageCloud } from "./GarageCloudContext";
 
 interface CreateServiceInput {
   vehicleId: string;
@@ -42,7 +35,6 @@ const ServiceContext = createContext<ServiceContextValue | undefined>(undefined)
 
 function createService(input: CreateServiceInput): Service {
   const now = new Date().toISOString();
-
   return {
     id: crypto.randomUUID(),
     vehicleId: input.vehicleId,
@@ -59,98 +51,48 @@ function createService(input: CreateServiceInput): Service {
 }
 
 export function ServiceProvider({ children }: { children: ReactNode }) {
-    const [services, setServices] = useState<Service[]>(
-    () => loadServices()
-  );
-
-  useEffect(() => {
-    const handleVehicleDeleted = (event: Event) => {
-      const vehicleId = (
-        event as CustomEvent<{ vehicleId?: unknown }>
-      ).detail?.vehicleId;
-
-      if (typeof vehicleId !== "string" || !vehicleId) {
-        return;
-      }
-
-      setServices((prev) =>
-        prev.filter((service) => service.vehicleId !== vehicleId)
-      );
-    };
-
-    window.addEventListener(
-      "xtrail:vehicle-deleted",
-      handleVehicleDeleted
-    );
-
-    return () => {
-      window.removeEventListener(
-        "xtrail:vehicle-deleted",
-        handleVehicleDeleted
-      );
-    };
-  }, []);
-
-  useEffect(() => {
-    saveServices(services);
-  }, [services]);
+  const { data, change } = useGarageCloud();
 
   const addService = (input: CreateServiceInput) => {
-    const newService = createService(input);
-    setServices((prev) => [...prev, newService]);
+    const service = createService(input);
+    change((previous) => {
+      if (!previous.vehicles.some((vehicle) => vehicle.id === input.vehicleId)) {
+        throw new Error("The selected vehicle does not belong to this account's Garage.");
+      }
+      return { ...previous, services: [...previous.services, service] };
+    });
   };
 
   const updateService = (id: string, updates: UpdateServiceInput) => {
-    setServices((prev) =>
-      prev.map((service) =>
-        service.id === id
-          ? {
-              ...service,
-              ...updates,
-              updatedAt: new Date().toISOString(),
-            }
-          : service
-      )
-    );
+    change((previous) => {
+      if (!previous.services.some((service) => service.id === id)) return previous;
+      return {
+        ...previous,
+        services: previous.services.map((service) => service.id === id
+          ? { ...service, ...updates, updatedAt: new Date().toISOString() }
+          : service),
+      };
+    });
   };
 
   const deleteService = (id: string) => {
-    setServices((prev) => prev.filter((service) => service.id !== id));
+    change((previous) => ({
+      ...previous,
+      services: previous.services.filter((service) => service.id !== id),
+    }));
   };
 
-  const getServicesForVehicle = (vehicleId: string) => {
-    return services
-      .filter((service) => service.vehicleId === vehicleId)
-      .sort(
-        (a, b) =>
-          new Date(b.date).getTime() - new Date(a.date).getTime()
-      );
-  };
+  const getServicesForVehicle = (vehicleId: string) => data.services
+    .filter((service) => service.vehicleId === vehicleId)
+    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
-  const value = useMemo(
-    () => ({
-      services,
-      addService,
-      updateService,
-      deleteService,
-      getServicesForVehicle,
-    }),
-    [services]
-  );
-
-  return (
-    <ServiceContext.Provider value={value}>
-      {children}
-    </ServiceContext.Provider>
-  );
+  return <ServiceContext.Provider value={{
+    services: data.services, addService, updateService, deleteService, getServicesForVehicle,
+  }}>{children}</ServiceContext.Provider>;
 }
 
 export function useServices() {
   const context = useContext(ServiceContext);
-
-  if (!context) {
-    throw new Error("useServices must be used inside ServiceProvider");
-  }
-
+  if (!context) throw new Error("useServices must be used inside ServiceProvider");
   return context;
 }
