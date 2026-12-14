@@ -1,3 +1,4 @@
+import { useAccountRides } from "../context/AccountRidesContext";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
@@ -72,8 +73,8 @@ function groupCompletedTrailRecords(
 }
 
 export function CompletedTrails() {
-  const [completedTrails, setCompletedTrails] = useState<CompletedTrail[]>([]);
-  const [savedRides, setSavedRides] = useState<SavedRide[]>([]);
+
+  const { rides: savedRides, completedTrails } = useAccountRides();
 
   const [searchParams] = useSearchParams();
   const vehicleIdFromUrl = searchParams.get("vehicleId");
@@ -107,40 +108,6 @@ export function CompletedTrails() {
     const isVehicleFilterLocked =
       selectedVehicle !== null &&
       !vehicleItemAccess.isItemUnlocked(selectedVehicle.id);
-
-  useEffect(() => {
-    const storedCompletedTrails = localStorage.getItem("xtrail-completed-trails");
-
-    if (!storedCompletedTrails) {
-      setCompletedTrails([]);
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(storedCompletedTrails) as CompletedTrail[];
-      setCompletedTrails(parsed);
-    } catch (error) {
-      console.error("Failed to load completed trails:", error);
-      setCompletedTrails([]);
-    }
-  }, []);
-
-  useEffect(() => {
-    const storedSavedRides = localStorage.getItem("xtrail-saved-rides");
-
-    if (!storedSavedRides) {
-      setSavedRides([]);
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(storedSavedRides) as SavedRide[];
-      setSavedRides(parsed);
-    } catch (error) {
-      console.error("Failed to load saved rides:", error);
-      setSavedRides([]);
-    }
-  }, []);
 
   const filteredCompletedTrails = useMemo(() => {
     if (!vehicleIdFromUrl) {

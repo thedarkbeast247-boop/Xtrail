@@ -1,3 +1,4 @@
+import { useAccountRides } from "../context/AccountRidesContext";
 import {
   getMaintenanceProfile,
   getTrackingModeLabel,
@@ -60,8 +61,8 @@ export function Profile() {
   } = useVehicles();
 
   const { getServicesForVehicle } = useServices();
-  const [savedRides, setSavedRides] = useState<SavedRide[]>([]);
-  const [completedTrails, setCompletedTrails] = useState<CompletedTrail[]>([]);
+  const { rides: savedRides, completedTrails } = useAccountRides();
+
   const [savedTrails, setSavedTrails] = useState<SavedTrail[]>([]);
 
   const vehicleFallbackIds = [...vehicles]
@@ -199,40 +200,6 @@ export function Profile() {
     limit: FREE_PLAN_COMPLETED_TRAILS_LIMIT,
     fallbackIds: completedTrailFallbackIds,
   });
-
-  useEffect(() => {
-    const storedRides = localStorage.getItem("xtrail-saved-rides");
-
-    if (!storedRides) {
-      setSavedRides([]);
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(storedRides) as SavedRide[];
-      setSavedRides(parsed);
-    } catch (error) {
-      console.error("Failed to load saved rides:", error);
-      setSavedRides([]);
-    }
-  }, []);
-
-  useEffect(() => {
-    const storedCompletedTrails = localStorage.getItem("xtrail-completed-trails");
-
-    if (!storedCompletedTrails) {
-      setCompletedTrails([]);
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(storedCompletedTrails) as CompletedTrail[];
-      setCompletedTrails(parsed);
-    } catch (error) {
-      console.error("Failed to load completed trails:", error);
-      setCompletedTrails([]);
-    }
-  }, []);
 
   useEffect(() => {
     const storedSavedTrails = localStorage.getItem("xtrail-saved-trails");

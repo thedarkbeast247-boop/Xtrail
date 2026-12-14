@@ -21,6 +21,7 @@ export type SavedRide = {
   coverImageUrl?: string;
   galleryImages?: RideImage[];
   routePathData?: string;
+  recordingEngine?: "demo" | "gps";
 };
 
 export type RideStats = {

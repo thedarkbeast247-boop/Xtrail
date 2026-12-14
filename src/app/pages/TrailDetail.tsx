@@ -1,3 +1,4 @@
+import { useAccountRides } from "../context/AccountRidesContext";
 import {
   Link,
   useLocation,
@@ -108,27 +109,10 @@ export function TrailDetail() {
 
   const backLabel =
     navigationState?.backLabel ?? "Back to Trails";
-  const [completedTrails, setCompletedTrails] = useState<CompletedTrail[]>([]);
+  const { completedTrails } = useAccountRides();
   const [savedTrails, setSavedTrails] = useState<SavedTrail[]>([]);
   const [showSendInXtrail, setShowSendInXtrail] = useState(false);
   const [sendTab, setSendTab] = useState<"friends" | "groups">("friends");
-
-  useEffect(() => {
-    const storedCompletedTrails = localStorage.getItem("xtrail-completed-trails");
-
-    if (!storedCompletedTrails) {
-      setCompletedTrails([]);
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(storedCompletedTrails) as CompletedTrail[];
-      setCompletedTrails(parsed);
-    } catch (error) {
-      console.error("Failed to load completed trails:", error);
-      setCompletedTrails([]);
-    }
-  }, []);
 
   useEffect(() => {
     const storedSavedTrails = localStorage.getItem("xtrail-saved-trails");

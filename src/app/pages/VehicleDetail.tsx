@@ -1,3 +1,4 @@
+import { useAccountRides } from "../context/AccountRidesContext";
 import { useEffect, useMemo, useState } from "react";
 import { useParams, Link } from "react-router";
 import {
@@ -449,7 +450,7 @@ export function VehicleDetail() {
   const { vehicleId } = useParams();
   const { vehicles, activeVehicleId, updateVehicle } = useVehicles();
   const { getServicesForVehicle } = useServices();
-  const [savedRides, setSavedRides] = useState<SavedRide[]>([]);
+  const { rides: savedRides } = useAccountRides();
   const [recentAchievement, setRecentAchievement] =
   useState<Achievement | null>(null);
 
@@ -680,23 +681,6 @@ export function VehicleDetail() {
 
     setIsEditModalOpen(false);
   };
-
-  useEffect(() => {
-    const storedSavedRides = localStorage.getItem("xtrail-saved-rides");
-
-    if (!storedSavedRides) {
-      setSavedRides([]);
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(storedSavedRides) as SavedRide[];
-      setSavedRides(parsed);
-    } catch (error) {
-      console.error("Failed to load saved rides:", error);
-      setSavedRides([]);
-    }
-  }, []);
 
   const vehicleRides = useMemo(() => {
     return savedRides

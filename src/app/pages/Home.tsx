@@ -1,3 +1,4 @@
+import { useAccountRides } from "../context/AccountRidesContext";
 import { useState, useRef, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import {
@@ -112,6 +113,7 @@ function feetToMeters(feet: number) {
 }
 
 export function Home() {
+  const { completedTrails } = useAccountRides();
   const [searchParams, setSearchParams] = useSearchParams();
   const { currentUserAccess } = useUserAccess();
     const {
@@ -322,15 +324,13 @@ export function Home() {
     const loadTrailStates = () => {
       try {
         const savedRaw = localStorage.getItem("xtrail-saved-trails");
-        const completedRaw = localStorage.getItem("xtrail-completed-trails");
+
 
         const saved = savedRaw
           ? (JSON.parse(savedRaw) as SavedTrail[])
           : [];
 
-        const completed = completedRaw
-          ? (JSON.parse(completedRaw) as CompletedTrail[])
-          : [];
+        const completed = completedTrails;
 
         const savedIds = Array.from(
           new Set(saved.map((item) => item.trailId))
@@ -356,7 +356,7 @@ export function Home() {
     return () => {
       window.removeEventListener("focus", loadTrailStates);
     };
-  }, []);
+  }, [completedTrails]);
 
   const areaTrails = getTrailsForDiscoveryArea(
     selectedArea,

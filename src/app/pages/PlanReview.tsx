@@ -1,3 +1,4 @@
+import { useAccountRides } from "../context/AccountRidesContext";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import {
@@ -220,8 +221,7 @@ export function PlanReview() {
   const { vehicles, activeVehicle } = useVehicles();
 
   const [savedTrails, setSavedTrails] = useState<SavedTrail[]>([]);
-  const [savedRides, setSavedRides] = useState<SavedRide[]>([]);
-  const [completedTrails, setCompletedTrails] = useState<CompletedTrail[]>([]);
+  const { rides: savedRides, completedTrails } = useAccountRides();
 
   const [selectedVehicleIds, setSelectedVehicleIds] = useState<string[]>([]);
   const [selectedSavedTrailIds, setSelectedSavedTrailIds] = useState<string[]>(
@@ -234,10 +234,6 @@ export function PlanReview() {
 
   useEffect(() => {
     setSavedTrails(getStoredArray<SavedTrail>("xtrail-saved-trails"));
-    setSavedRides(getStoredArray<SavedRide>("xtrail-saved-rides"));
-    setCompletedTrails(
-      getStoredArray<CompletedTrail>("xtrail-completed-trails")
-    );
   }, []);
 
   const vehicleItems = useMemo<SelectableItem[]>(() => {

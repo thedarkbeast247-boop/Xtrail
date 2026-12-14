@@ -1,4 +1,4 @@
-import type { SavedRide } from "../utils/rideStats";
+import type { RideImage, SavedRide } from "../utils/rideStats";
 import { requireRideAccount, requireRideId, validateLocalRide } from "./rideValidation";
 
 // A separate database: the existing shared ride/image stores are never modified.
@@ -23,6 +23,8 @@ export interface LocalRideRecord {
   deleted: boolean;
   ride: SavedRide;
   pending: { mutationId: string } | null;
+  // Durable immutable request: retry it first even if another edit arrives.
+  sending?: PendingRideWrite;
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -72,6 +74,15 @@ function validateRecord(value: unknown, userId: string): LocalRideRecord {
   if (row.pending) requireRideId(row.pending.mutationId);
   validateLocalRide(row.ride);
   if (row.ride.id !== row.rideId) throw new Error("Stored ride IDs do not match.");
+  if (row.sending) {
+    const sent = row.sending;
+    if (sent.userId !== userId || sent.rideId !== row.rideId ||
+        !Number.isSafeInteger(sent.expectedRevision) || sent.expectedRevision < 0 ||
+        typeof sent.deleted !== "boolean") throw new Error("The queued ride request is invalid.");
+    requireRideId(sent.mutationId);
+    validateLocalRide(sent.ride);
+    if (sent.ride.id !== row.rideId) throw new Error("The queued ride ID is invalid.");
+  }
   return row;
 }
 
@@ -89,6 +100,7 @@ async function changeRecord<T>(
     const tx = db.transaction(STORE, "readwrite");
     const store = tx.objectStore(STORE);
     let result: T;
+    let changedRow = false;
     let failure: unknown;
     const request = store.get([userId, rideId]);
     request.onsuccess = () => {
@@ -96,19 +108,22 @@ async function changeRecord<T>(
         const existing = request.result === undefined ? undefined : validateRecord(request.result, userId);
         const changed = change(existing);
         result = changed.result;
-        if (changed.row) store.put(validateRecord(changed.row, userId));
+        if (changed.row) { store.put(validateRecord(changed.row, userId)); changedRow = true; }
       } catch (error) {
         failure = error;
         tx.abort();
       }
     };
-    tx.oncomplete = () => resolve(result);
+    tx.oncomplete = () => {
+      if (changedRow) window.dispatchEvent(new CustomEvent("xtrail-account-rides-changed", { detail: userId }));
+      resolve(result);
+    };
     tx.onerror = () => { failure ??= tx.error; };
     tx.onabort = () => reject(failure ?? tx.error ?? new Error("Ride saving was interrupted. Please retry."));
   });
 }
 
-async function listRecords(userId: string): Promise<LocalRideRecord[]> {
+export async function listRideRecords(userId: string): Promise<LocalRideRecord[]> {
   requireRideAccount(userId);
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
@@ -127,7 +142,7 @@ async function listRecords(userId: string): Promise<LocalRideRecord[]> {
 }
 
 export async function listLocalRides(userId: string): Promise<SavedRide[]> {
-  const rows = await listRecords(userId);
+  const rows = await listRideRecords(userId);
   return rows.filter(row => !row.deleted).map(row => row.ride)
     .sort((a, b) => Date.parse(b.finishedAt) - Date.parse(a.finishedAt));
 }
@@ -140,7 +155,7 @@ export async function saveLocalRide(userId: string, ride: SavedRide): Promise<vo
     if (existing?.deleted) throw new Error("This ride was deleted. Save a new ride with a new ID.");
     return {
       row: {
-        format: 1, userId, rideId: captured.id,
+        ...existing, format: 1, userId, rideId: captured.id,
         revision: existing?.revision ?? 0, deleted: false, ride: captured,
         pending: { mutationId: crypto.randomUUID() },
       },
@@ -162,7 +177,7 @@ export async function deleteLocalRide(userId: string, rideId: string): Promise<v
 }
 
 export async function getPendingRideWrites(userId: string): Promise<PendingRideWrite[]> {
-  return (await listRecords(userId)).filter(row => row.pending !== null).map(row => ({
+  return (await listRideRecords(userId)).filter(row => row.pending !== null).map(row => ({
     userId, rideId: row.rideId, mutationId: row.pending!.mutationId,
     expectedRevision: row.revision, deleted: row.deleted, ride: row.ride,
   }));
@@ -171,7 +186,7 @@ export async function getPendingRideWrites(userId: string): Promise<PendingRideW
 export async function acknowledgeRideWrite(
   userId: string, sent: PendingRideWrite, cloudRevision: number,
 ): Promise<void> {
-  // This is called ONLY by the future sync adapter after server confirmation.
+  // Confirm only a server-committed, matching immutable request.
   if (sent.userId !== userId) throw new Error("The ride save belongs to another account.");
   requireRideId(sent.mutationId);
   if (!Number.isSafeInteger(sent.expectedRevision) || sent.expectedRevision < 0 ||
@@ -180,18 +195,150 @@ export async function acknowledgeRideWrite(
   }
   await changeRecord(userId, sent.rideId, existing => {
     if (!existing) throw new Error("The local ride is missing. Its save could not be acknowledged.");
-    if (existing.revision >= cloudRevision) return { result: undefined };
+    if (existing.revision >= cloudRevision) return existing.sending?.mutationId === sent.mutationId
+      ? { row: { ...existing, sending: undefined }, result: undefined }
+      : { result: undefined };
     if (existing.revision !== sent.expectedRevision) {
       throw new Error("The local ride version changed. Reload it before syncing again.");
     }
     return {
       row: {
-        ...existing, revision: cloudRevision,
+        ...existing, revision: cloudRevision, sending: undefined,
         // A newer local edit/deletion may have arrived while this request was
         // in flight. Advance its base version but leave that newer write queued.
         pending: existing.pending?.mutationId === sent.mutationId ? null : existing.pending,
       },
       result: undefined,
     };
+  });
+}
+
+// First-save only. A stopped checkpoint can survive a successful ride commit
+// if the app closes before its reset commits. Retrying must not overwrite an
+// already-saved ride, its photos, or a deletion marker.
+export async function saveRecordedRideOnce(userId: string, ride: SavedRide): Promise<void> {
+  const captured = structuredClone(ride);
+  validateLocalRide(captured);
+  await changeRecord(userId, captured.id, existing => {
+    if (existing?.deleted) throw new Error("This recording was already saved and deleted. Discard its remaining checkpoint.");
+    if (existing) {
+      if (existing.ride.finishedAt !== captured.finishedAt || existing.ride.vehicleId !== captured.vehicleId) {
+        throw new Error("This recording ID belongs to another ride. Its saved copy was kept.");
+      }
+      return { result: undefined };
+    }
+    return { row: {
+      format: 1, userId, rideId: captured.id, revision: 0,
+      deleted: false, ride: captured, pending: { mutationId: crypto.randomUUID() },
+    }, result: undefined };
+  });
+}
+
+// Merge against the latest committed row, inside the same transaction, so a
+// second tab cannot overwrite photos added while its file picker was open.
+export async function appendLocalRidePhotos(userId: string, rideId: string, images: RideImage[]): Promise<void> {
+  const captured = structuredClone(images);
+  await changeRecord(userId, rideId, existing => {
+    if (!existing || existing.deleted) throw new Error("This ride is no longer available.");
+    const galleryImages = [...(existing.ride.galleryImages ?? []), ...captured];
+    const ride = { ...existing.ride, galleryImages };
+    validateLocalRide(ride);
+    return { row: { ...existing, ride, pending: { mutationId: crypto.randomUUID() } }, result: undefined };
+  });
+}
+
+
+export interface CloudRideCopy {
+  userId: string;
+  rideId: string;
+  revision: number;
+  deleted: boolean;
+  ride: SavedRide | null;
+}
+
+function validateCloudCopy(copy: CloudRideCopy, userId: string) {
+  if (copy.userId !== userId || !Number.isSafeInteger(copy.revision) || copy.revision < 1 ||
+      typeof copy.deleted !== "boolean") throw new Error("The cloud ride version is invalid.");
+  requireRideId(copy.rideId);
+  if (!copy.deleted) {
+    validateLocalRide(copy.ride);
+    if (copy.ride.id !== copy.rideId) throw new Error("The cloud ride IDs do not match.");
+  } else if (copy.ride !== null) throw new Error("The cloud deletion is invalid.");
+}
+
+// Persist the exact request BEFORE any network work. Photos/edits/deletes may
+// continue locally while this request is sent or awaiting a lost response.
+export async function prepareRideWrite(userId: string, rideId: string): Promise<PendingRideWrite | null> {
+  return changeRecord(userId, rideId, existing => {
+    if (!existing?.pending) return { result: null };
+    if (existing.sending) return { result: existing.sending };
+    const sent: PendingRideWrite = {
+      userId, rideId, mutationId: existing.pending.mutationId,
+      expectedRevision: existing.revision, deleted: existing.deleted, ride: existing.ride,
+    };
+    return { row: { ...existing, sending: sent }, result: sent };
+  });
+}
+
+// Never overwrite any unsent local work or roll a newer cached version back.
+export async function mergeCloudRide(userId: string, copy: CloudRideCopy): Promise<void> {
+  const captured = structuredClone(copy);
+  validateCloudCopy(captured, userId);
+  await changeRecord(userId, captured.rideId, existing => {
+    if (existing?.pending || existing?.sending || (existing && existing.revision >= captured.revision)) {
+      return { result: undefined };
+    }
+    if (captured.deleted && !existing) return { result: undefined };
+    return { row: {
+      format: 1, userId, rideId: captured.rideId, revision: captured.revision,
+      deleted: captured.deleted, ride: captured.ride ?? existing!.ride, pending: null,
+    }, result: undefined };
+  });
+}
+
+export type RideConflictChoice = "cloud" | "keep-both" | "delete";
+
+// Explicit conflict decisions are atomic with the preserved device copy.
+export async function resolveRideConflict(
+  userId: string, copy: CloudRideCopy, mutationId: string, choice: RideConflictChoice,
+): Promise<void> {
+  const captured = structuredClone(copy);
+  validateCloudCopy(captured, userId);
+  requireRideId(mutationId);
+  requireRideAccount(userId);
+  const db = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    let failure: unknown;
+    const get = store.get([userId, captured.rideId]);
+    get.onsuccess = () => {
+      try {
+        const row = validateRecord(get.result, userId);
+        if (row.pending?.mutationId !== mutationId || row.revision >= captured.revision) {
+          throw new Error("This ride changed while you reviewed it. Refresh sync before choosing again.");
+        }
+        if (choice === "keep-both") {
+          if (row.deleted) throw new Error("A deleted ride cannot be copied. Choose whether to keep the deletion.");
+          const id = crypto.randomUUID();
+          store.add(validateRecord({ format: 1, userId, rideId: id, revision: 0, deleted: false,
+            ride: { ...row.ride, id, trailName: `${row.ride.trailName} (device copy)` },
+            pending: { mutationId: crypto.randomUUID() } }, userId));
+        }
+        if (choice === "delete") {
+          if (!row.deleted) throw new Error("Only a pending deletion can be confirmed here.");
+          store.put({ ...row, revision: captured.revision, sending: undefined,
+            pending: { mutationId: crypto.randomUUID() } });
+        } else {
+          store.put(validateRecord({ ...row, revision: captured.revision, deleted: captured.deleted,
+            ride: captured.ride ?? row.ride, pending: null, sending: undefined }, userId));
+        }
+      } catch (error) { failure = error; tx.abort(); }
+    };
+    tx.oncomplete = () => {
+      window.dispatchEvent(new CustomEvent("xtrail-account-rides-changed", { detail: userId })); resolve();
+    };
+    tx.onerror = () => { failure ??= tx.error; };
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error("The conflict choice could not be saved."));
   });
 }

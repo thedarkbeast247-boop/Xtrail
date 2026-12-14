@@ -1,3 +1,4 @@
+import { useAccountRides } from "../context/AccountRidesContext";
 import { useEffect, useRef, useState } from "react";
 import {
   Plus,
@@ -201,24 +202,8 @@ export function Garage() {
 
   const { getServicesForVehicle } = useServices();
 
-  const [savedRides, setSavedRides] = useState<SavedRide[]>([]);
+  const { rides: savedRides } = useAccountRides();
 
-  useEffect(() => {
-    const storedSavedRides = localStorage.getItem("xtrail-saved-rides");
-
-    if (!storedSavedRides) {
-      setSavedRides([]);
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(storedSavedRides) as SavedRide[];
-      setSavedRides(parsed);
-    } catch (error) {
-      console.error("Failed to load saved rides:", error);
-      setSavedRides([]);
-    }
-  }, []);
   
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);

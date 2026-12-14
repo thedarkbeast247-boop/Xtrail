@@ -1,3 +1,4 @@
+import { useAccountRides } from "../context/AccountRidesContext";
 import {
   useEffect,
   useMemo,
@@ -296,8 +297,7 @@ export function Achievements() {
   const { currentUserAccess } =
     useUserAccess();
 
-  const [savedRides, setSavedRides] =
-    useState<SavedRide[]>([]);
+  const { rides: savedRides } = useAccountRides();
 
   const [
     selectedVehicleId,
@@ -351,37 +351,6 @@ export function Achievements() {
         vehicle.id
       )
     );
-
-  useEffect(() => {
-    const storedRides =
-      localStorage.getItem(
-        "xtrail-saved-rides"
-      );
-
-    if (!storedRides) {
-      setSavedRides([]);
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(
-        storedRides
-      ) as SavedRide[];
-
-      setSavedRides(
-        Array.isArray(parsed)
-          ? parsed
-          : []
-      );
-    } catch (error) {
-      console.error(
-        "Failed to load saved rides:",
-        error
-      );
-
-      setSavedRides([]);
-    }
-  }, []);
 
   useEffect(() => {
     if (

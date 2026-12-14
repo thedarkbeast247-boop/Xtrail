@@ -1,3 +1,4 @@
+import { useAccountRides } from "../context/AccountRidesContext";
 import {
   useEffect,
   useState,
@@ -408,8 +409,7 @@ function getActivityTitle(range: TimeRange) {
 export function ProgressDashboard() {
   const { vehicles } = useVehicles();
 
-  const [savedRides, setSavedRides] =
-    useState<SavedRide[]>([]);
+  const { rides: savedRides } = useAccountRides();
 
   const [
     selectedVehicle,
@@ -418,37 +418,6 @@ export function ProgressDashboard() {
 
   const [timeRange, setTimeRange] =
     useState<TimeRange>("week");
-
-  useEffect(() => {
-    const storedRides =
-      localStorage.getItem(
-        "xtrail-saved-rides"
-      );
-
-    if (!storedRides) {
-      setSavedRides([]);
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(
-        storedRides
-      ) as SavedRide[];
-
-      setSavedRides(
-        Array.isArray(parsed)
-          ? parsed
-          : []
-      );
-    } catch (error) {
-      console.error(
-        "Failed to load ride history:",
-        error
-      );
-
-      setSavedRides([]);
-    }
-  }, []);
 
   useEffect(() => {
     if (

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { RideCloudNotice } from "../components/RideCloudNotice";
+import { useAccountRides } from "../context/AccountRidesContext";
 import { Link } from "react-router";
 import {
   ArrowLeft,
@@ -17,36 +18,12 @@ import {
 import {
   formatRideDuration,
   getRideStats,
-  type SavedRide,
 } from "../utils/rideStats";
 
 export function RideHistory() {
-  const [savedRides, setSavedRides] = useState<SavedRide[]>([]);
+  const { rides: savedRides, loading, error, backedUpIds } = useAccountRides();
 
   const { currentUserAccess } = useUserAccess();
-
-  useEffect(() => {
-    const storedRides = localStorage.getItem("xtrail-saved-rides");
-
-    if (!storedRides) {
-      setSavedRides([]);
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(storedRides) as SavedRide[];
-
-      parsed.sort(
-        (a, b) =>
-          new Date(b.finishedAt).getTime() - new Date(a.finishedAt).getTime()
-      );
-
-      setSavedRides(parsed);
-    } catch (error) {
-      console.error("Failed to load saved rides:", error);
-      setSavedRides([]);
-    }
-  }, []);
 
   const rideFallbackIds = [...savedRides]
     .sort(
@@ -117,7 +94,10 @@ export function RideHistory() {
       </div>
 
       <div className="space-y-6 px-4 pt-5 pb-32">
-        {savedRides.length === 0 ? (
+        <RideCloudNotice />
+        {loading ? <p role="status">Loading saved rides…</p> : error && savedRides.length === 0 ? (
+          <p role="alert" className="text-red-300">Ride history could not be read. Use Retry loading rides above. Do not clear app data.</p>
+        ) : savedRides.length === 0 ? (
           <div className="rounded-2xl border border-neutral-800 bg-neutral-900 p-5 text-center">
             <h2 className="text-base font-medium text-white">
               No rides saved yet
@@ -330,7 +310,7 @@ export function RideHistory() {
                             </div>
 
                             <span className="rounded-full bg-emerald-600/20 px-3 py-1 text-xs font-medium text-emerald-400">
-                              Saved
+                              {backedUpIds.has(ride.id) ? "Backed up" : "On device · Pending"}
                             </span>
                           </div>
 

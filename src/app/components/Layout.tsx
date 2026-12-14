@@ -1,3 +1,4 @@
+import { RideStorageNotice } from "../context/AccountRidesContext";
 import {
   Link,
   useLocation,
@@ -156,6 +157,7 @@ export function Layout({
         <div className="absolute left-1/2 top-0 z-50 hidden h-6 w-32 -translate-x-1/2 rounded-b-2xl bg-black sm:flex" />
 
         <main className="app-scrollbar min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]">
+          <RideStorageNotice />
           {children}
         </main>
 

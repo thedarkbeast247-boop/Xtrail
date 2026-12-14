@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router";
 import {
   ArrowLeft,
   Calendar,
@@ -13,14 +13,11 @@ import {
   Route,
   LockKeyhole,
 } from "lucide-react";
-import {
-  clearRideImagesDurable,
-  loadRideImagesDurable,
-  readImageFileAsDataUrl,
-  saveRideImagesDurable,
-} from "../lib/rideImageStorage";
+import { readImageFileAsDataUrl } from "../lib/rideImageStorage";
+import { compressGarageImage } from "../lib/garageImageCompression";
+import { useAccountRides } from "../context/AccountRidesContext";
 import { Button } from "../components/ui/button";
-import { type RideImage, type SavedRide } from "../utils/rideStats";
+import { type RideImage } from "../utils/rideStats";
 import { useNotification } from "../context/NotificationContext";
 import { useUserAccess } from "../context/UserAccessContext";
 import {
@@ -33,103 +30,20 @@ export function RideDetail() {
   const { currentUserAccess } = useUserAccess();
   const { rideId } = useParams();
 
-  const [ride, setRide] = useState<SavedRide | null>(null);
-  const [isRideLocked, setIsRideLocked] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
+  const navigate = useNavigate();
+  const { rides, loading: isLoading, error: storageError, addPhotos, removeRide, backedUpIds } = useAccountRides();
+  const ride = rides.find(item => item.id === rideId) ?? null;
+  const rideItemAccess = getFreePlanItemAccess({
+    user: currentUserAccess, availableIds: rides.map(item => item.id),
+    selectionKey: "rideIds", limit: FREE_PLAN_RIDE_HISTORY_LIMIT,
+    fallbackIds: rides.map(item => item.id),
+  });
+  const isRideLocked = Boolean(ride && !rideItemAccess.isItemUnlocked(ride.id));
   const [isUploadingImages, setIsUploadingImages] = useState(false);
-
-    useEffect(() => {
-    setIsLoading(true);
-
-    const storedRides = localStorage.getItem("xtrail-saved-rides");
-
-    if (!storedRides) {
-      setRide(null);
-      setIsRideLocked(false);
-      setIsLoading(false);
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(storedRides) as SavedRide[];
-
-      const rideFallbackIds = [...parsed]
-        .sort(
-          (a, b) =>
-            new Date(b.finishedAt).getTime() -
-            new Date(a.finishedAt).getTime()
-        )
-        .map((savedRide) => savedRide.id);
-
-      const rideItemAccess = getFreePlanItemAccess({
-        user: currentUserAccess,
-        availableIds: parsed.map((savedRide) => savedRide.id),
-        selectionKey: "rideIds",
-        limit: FREE_PLAN_RIDE_HISTORY_LIMIT,
-        fallbackIds: rideFallbackIds,
-      });
-
-      const foundRide =
-        parsed.find((savedRide) => savedRide.id === rideId) ?? null;
-
-      if (!foundRide) {
-        setRide(null);
-        setIsRideLocked(false);
-        return;
-      }
-
-      setRide({
-        ...foundRide,
-        galleryImages: [],
-      });
-      setIsRideLocked(!rideItemAccess.isItemUnlocked(foundRide.id));
-    } catch (error) {
-      console.error("Failed to load ride details:", error);
-      setRide(null);
-      setIsRideLocked(false);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [rideId, currentUserAccess]);
-
-    useEffect(() => {
-    if (!ride?.id) {
-      return;
-    }
-
-    let cancelled = false;
-
-    const loadImages = async () => {
-      const images =
-        await loadRideImagesDurable(
-          ride.id
-        );
-
-      if (cancelled) {
-        return;
-      }
-
-      setRide((currentRide) => {
-        if (
-          !currentRide ||
-          currentRide.id !== ride.id
-        ) {
-          return currentRide;
-        }
-
-        return {
-          ...currentRide,
-          galleryImages: images,
-        };
-      });
-    };
-
-    void loadImages();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [ride?.id]);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const busy = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const formatRideDate = (isoDate: string) => {
     return new Date(isoDate).toLocaleDateString("en-US", {
@@ -152,23 +66,19 @@ export function RideDetail() {
   };
 
   const handleDeleteRide = async () => {
-    if (!ride) return;
-
-    const storedRides = localStorage.getItem("xtrail-saved-rides");
-    if (!storedRides) return;
-
+    if (!ride || busy.current || storageError || isRideLocked) return;
+    if (!window.confirm("Delete this ride from this account? The deletion will sync to your other devices when connected.")) return;
+    busy.current = true; setIsDeleting(true);
     try {
-        const parsed = JSON.parse(storedRides) as SavedRide[];
-        const updatedRides = parsed.filter((item) => item.id !== ride.id);
-        await clearRideImagesDurable(
-          ride.id
-        );
-        localStorage.setItem("xtrail-saved-rides", JSON.stringify(updatedRides));
-        window.location.href = "/ride-history";
+      await removeRide(ride.id);
+      if (mounted.current) navigate("/ride-history", { replace: true });
     } catch (error) {
-        console.error("Failed to delete ride:", error);
+      if (mounted.current) showNotification({ title: "Delete failed", message: error instanceof Error ? error.message : "Your ride was kept. Please retry.", variant: "error" });
+    } finally {
+      busy.current = false;
+      if (mounted.current) setIsDeleting(false);
     }
-    };
+  };
 
     const handleShareRide = async () => {
     if (!ride) return;
@@ -199,9 +109,10 @@ export function RideDetail() {
     const handleUploadRideImages = async (
     event: React.ChangeEvent<HTMLInputElement>
     ) => {
-    if (!ride) return;
+    if (!ride || busy.current || storageError || isRideLocked) return;
 
-    const files = event.target.files;
+    const input = event.currentTarget;
+    const files = input.files;
     if (!files || files.length === 0) return;
 
     const existingImages = ride.galleryImages ?? [];
@@ -229,6 +140,7 @@ export function RideDetail() {
         });
     }
 
+    busy.current = true;
     setIsUploadingImages(true);
 
     try {
@@ -236,9 +148,10 @@ export function RideDetail() {
           await Promise.all(
             selectedFiles.map(
               async (file) => {
+                const compressed = await compressGarageImage(file);
                 const dataUrl =
                   await readImageFileAsDataUrl(
-                    file
+                    new File([compressed], file.name, { type: compressed.type })
                   );
 
                 return {
@@ -253,44 +166,23 @@ export function RideDetail() {
             )
           );
 
-        const updatedRide: SavedRide = {
-        ...ride,
-        galleryImages: [...existingImages, ...newImages],
-        };
-
-        await saveRideImagesDurable(
-          ride.id,
-          updatedRide.galleryImages ?? []
-        );
-
-        const storedRides = localStorage.getItem("xtrail-saved-rides");
-        if (!storedRides) return;
-
-        const parsed = JSON.parse(storedRides) as SavedRide[];
-        const updatedRides =
-          parsed.map((item) =>
-            item.id === ride.id
-              ? {
-                  ...updatedRide,
-                  galleryImages: [],
-                }
-              : item
-          );
-
-        localStorage.setItem("xtrail-saved-rides", JSON.stringify(updatedRides));
-        setRide(updatedRide);
+        await addPhotos(ride.id, newImages);
+        if (mounted.current) showNotification({ title: "Photos saved on device", message: "The ride photos are stored with this account’s ride. Cloud backup runs when XTrail is open and connected. Check Ride History for its status.", variant: "success" });
     } catch (error) {
         console.error("Failed to upload ride images:", error);
-        showNotification({
-            title: "Upload failed",
-            message: "Failed to add ride images.",
+        if (mounted.current) showNotification({
+            title: "Photo save failed",
+            message: error instanceof Error ? error.message : "Failed to add ride images. Your existing photos were kept.",
             variant: "error",
         });
     } finally {
-        setIsUploadingImages(false);
-        event.target.value = "";
+        busy.current = false;
+        if (mounted.current) setIsUploadingImages(false);
+        input.value = "";
     }
     };
+
+  if (storageError && !ride) return <p role="alert" className="p-5 text-red-300">Ride details could not be loaded. Use Retry loading rides above.</p>;
 
   if (isLoading) {
     return (
@@ -454,7 +346,7 @@ export function RideDetail() {
 
             <div className="p-5">
             <p className="text-xs uppercase tracking-wide text-emerald-400">
-                Saved Ride
+                {backedUpIds.has(ride.id) ? "Backed up to this account" : "Saved on device · Pending sync"} · {ride.recordingEngine === "demo" ? "Demo recording" : "Ride"}
             </p>
             <h2 className="mt-2 text-2xl font-semibold text-white">
                 {ride.trailName}
@@ -572,20 +464,20 @@ export function RideDetail() {
                 </div>
 
                 <label className="inline-flex cursor-pointer items-center rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500">
-                {isUploadingImages ? "Uploading..." : "Add Photos"}
+                {isUploadingImages ? "Saving on device…" : "Add Photos"}
                 <input
                     type="file"
                     accept="image/*"
                     multiple
                     className="hidden"
                     onChange={handleUploadRideImages}
-                    disabled={isUploadingImages || (ride.galleryImages?.length ?? 0) >= 5}
+                    disabled={isUploadingImages || isDeleting || Boolean(storageError) || (ride.galleryImages?.length ?? 0) >= 5}
                 />
                 </label>
             </div>
 
             <p className="mt-2 text-xs text-neutral-500">
-                Up to 5 images per ride.
+                Up to 5 images per ride, saved on this device. Cloud backup runs when XTrail is open and connected. Check Ride History for its status.
             </p>
 
             {ride.galleryImages && ride.galleryImages.length > 0 ? (
@@ -670,10 +562,11 @@ export function RideDetail() {
             <button
             type="button"
             onClick={handleDeleteRide}
+            disabled={isDeleting || isUploadingImages || Boolean(storageError)}
             className="flex items-center justify-center gap-2 rounded-2xl bg-red-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-red-500"
             >
             <Trash2 className="h-4 w-4" />
-            Delete Ride
+            {isDeleting ? "Deleting…" : "Delete Ride"}
             </button>
         </div>
         </div>

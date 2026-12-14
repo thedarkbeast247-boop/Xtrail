@@ -159,11 +159,15 @@ export function UserAccessProvider({ children }: { children: ReactNode }) {
   const rememberedRef = useRef(remembered);
   rememberedRef.current = remembered;
   const identityRef = useRef(remembered?.id ?? "");
+  // Keep an already-open cached account mounted during same-account cloud checks.
+  // A cold online opening still waits for server verification.
+  const cachedOpenAccount = useRef<string | null>(null);
 
   const forgetLocalIdentity = () => {
     // The marker contains no ride or Garage data.
     lockOfflineAccess(PROJECT);
     rememberedRef.current = null;
+    cachedOpenAccount.current = null;
     setRemembered(null);
   };
 
@@ -178,6 +182,7 @@ export function UserAccessProvider({ children }: { children: ReactNode }) {
         // Never leave account A as fallback while account B is being checked.
         try { beginDeviceSignIn(PROJECT); } catch {}
         rememberedRef.current = null;
+        cachedOpenAccount.current = null;
         setRemembered(null);
       }
       identityRef.current = nextSession?.user.id ?? rememberedRef.current?.id ?? "";
@@ -225,6 +230,7 @@ export function UserAccessProvider({ children }: { children: ReactNode }) {
       if (event.key?.startsWith("xtrail:offline-access:v1:") && deviceAccessLocked(PROJECT)) {
         locked.current = true;
         rememberedRef.current = null;
+        cachedOpenAccount.current = null;
         setRemembered(null); setSession(null); setLoadedAccess(null); setSessionReady(true);
       }
     };
@@ -276,7 +282,9 @@ export function UserAccessProvider({ children }: { children: ReactNode }) {
       if (!isConnectionError(error) && !needsSignIn(error)) {
         // An explicit server denial/disabled account must not become offline access.
         try { forgetLocalIdentity(); } catch {}
-        rememberedRef.current = null; setRemembered(null);
+        rememberedRef.current = null;
+        cachedOpenAccount.current = null;
+        setRemembered(null);
       }
       setLoadedAccess({ userId, profile: null, error: messageFromError(error), offline: false });
     });
@@ -284,7 +292,8 @@ export function UserAccessProvider({ children }: { children: ReactNode }) {
   }, [authUser?.id, session?.access_token, online, refresh]);
 
   const allowCached = !online || Boolean(sessionError) ||
-    (sessionReady && !authUser) || loadedAccess?.offline === true;
+    (sessionReady && !authUser) || loadedAccess?.offline === true ||
+    (remembered !== null && cachedOpenAccount.current === remembered.id);
   const cached = !locked.current && allowCached && remembered && (!authUser || authUser.id === remembered.id)
     ? remembered : null;
   const loaded = authUser && loadedAccess?.userId === authUser.id ? loadedAccess : null;
@@ -295,6 +304,13 @@ export function UserAccessProvider({ children }: { children: ReactNode }) {
   const currentUserAccess = current?.profile
     ? (isOfflineAccess ? offlineProfile(current.profile) : current.profile) : signedOutAccess;
   const isAuthenticated = Boolean(!locked.current && current?.profile && !accountError);
+
+  useEffect(() => {
+    if (isAuthenticated && isOfflineAccess && !locked.current &&
+        identityRef.current === currentUserAccess.id) {
+      cachedOpenAccount.current = currentUserAccess.id;
+    }
+  }, [isAuthenticated, isOfflineAccess, currentUserAccess.id]);
 
   const signOut = async () => {
     // A durable sign-out marker prevents an expired SDK session from silently

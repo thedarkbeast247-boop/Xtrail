@@ -599,7 +599,7 @@ export function DevDataTransfer() {
               </p>
               <p className="mt-2 text-xs text-neutral-500">
                 The desktop browser and Android app do not share localStorage. This
-                tool exports legacy device data only. Account-specific Garage data is stored separately.
+                tool exports legacy device data only. Account-specific Garage data, recordings, and saved rides/photos are stored separately and are not included in this export.
               </p>
             </div>
           </div>

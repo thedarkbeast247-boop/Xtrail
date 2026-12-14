@@ -1,3 +1,5 @@
+import { useAccountRides } from "../context/AccountRidesContext";
+import { recordingRideId } from "../lib/recordingRideId";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
@@ -32,14 +34,10 @@ import { useUserAccess } from "../context/UserAccessContext";
 import { useRideRecording } from "../context/RideRecordingContext";
 
 import {
-  FREE_PLAN_SAVED_TRAILS_LIMIT,
   FREE_PLAN_VEHICLE_LIMIT,
   getFreePlanItemAccess,
-  getSavedTrailsAccess,
 } from "../lib/accessControl";
 
-import type { CompletedTrail } from "../types/completedTrail";
-import type { SavedTrail } from "../types/savedTrail";
 import type { SavedRide } from "../utils/rideStats";
 import type { RidePathPoint } from "../context/RideRecordingContext";
 
@@ -131,7 +129,11 @@ export function RecordRide() {
     setActiveVehicleId,
   } = useVehicles();
 
-  const { currentUserAccess } = useUserAccess();
+  const { currentUserAccess, currentUserId } = useUserAccess();
+  const { saveRecording, loading: ridesLoading, error: ridesError } = useAccountRides();
+  const [isSavingRide, setIsSavingRide] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   /*
    * Keep the user's current active Garage vehicle at
@@ -352,259 +354,44 @@ export function RecordRide() {
     });
   };
 
-  const handleSaveRide = () => {
-    if (!isStopped || isSavingRideRef.current) {
-      return;
-    }
-
+  const handleSaveRide = async () => {
+    if (!isStopped || isSavingRideRef.current) return;
     if (!rideVehicle) {
-      showNotification({
-        title: "Vehicle unavailable",
-        message:
-          "The vehicle used for this ride could not be found in your Garage.",
-        variant: "error",
-      });
-
+      showNotification({ title: "Vehicle unavailable", message: "The recording checkpoint has been kept. Restore its vehicle before saving.", variant: "error" });
       return;
     }
-
     isSavingRideRef.current = true;
-
-    const finishedAt =
-      session.finishedAt ??
-      new Date().toISOString();
-
-    const rideId =
-      crypto.randomUUID();
-
-    const savedRide: SavedRide = {
-      id: rideId,
-
-      trailId: selectedTrail?.id,
-
-      trailName:
-        selectedTrail?.name ??
-        "Unplanned Ride",
-
-      trailImageUrl:
-        selectedTrail?.imageUrl,
-
-      durationSeconds:
-        session.durationSeconds,
-
-      distanceKm: Number(
-        session.distanceKm.toFixed(2)
-      ),
-
-      avgSpeedKmh: Number(
-        averageSpeedKmh.toFixed(1)
-      ),
-
-      finishedAt,
-
-      vehicleId:
-        rideVehicle.id,
-
-      vehicleName:
-        rideVehicle.name,
-
-      vehicleType:
-        rideVehicle.type,
-
-      coverImageUrl:
-        selectedTrail?.imageUrl ??
-        rideVehicle.bannerImage ??
-        rideVehicle.image,
-
-      galleryImages: [],
-
-      routePathData:
-        buildRoutePathData(
-          session.pathPoints
-        ),
-    };
-
-    let savedTrailResult:
-      | "not_applicable"
-      | "saved"
-      | "already_saved"
-      | "limit_reached" = "not_applicable";
-
+    setIsSavingRide(true);
+    // Snapshot the stopped recording and account before any asynchronous work.
+    const captured = structuredClone(session);
+    const userId = currentUserId;
+    const vehicle = structuredClone(rideVehicle);
     try {
-      /*
-       * Save the ride into Ride History.
-       */
-      const storedRides =
-        localStorage.getItem(
-          "xtrail-saved-rides"
-        );
-
-      const parsedRides: SavedRide[] =
-        storedRides
-          ? JSON.parse(storedRides)
-          : [];
-
-      localStorage.setItem(
-        "xtrail-saved-rides",
-        JSON.stringify([
-          savedRide,
-          ...parsedRides,
-        ])
-      );
-
-      /*
-       * If this was a known XTrail trail,
-       * create a Completed Trail record too.
-       */
-      if (savedRide.trailId) {
-        const storedCompletedTrails =
-          localStorage.getItem(
-            "xtrail-completed-trails"
-          );
-
-        const parsedCompletedTrails: CompletedTrail[] =
-          storedCompletedTrails
-            ? JSON.parse(
-                storedCompletedTrails
-              )
-            : [];
-
-        const completedTrail: CompletedTrail = {
-          id: crypto.randomUUID(),
-
-          trailId:
-            savedRide.trailId,
-
-          trailName:
-            savedRide.trailName,
-
-          completedAt:
-            savedRide.finishedAt,
-
-          rideId:
-            savedRide.id,
-        };
-
-        localStorage.setItem(
-          "xtrail-completed-trails",
-          JSON.stringify([
-            completedTrail,
-            ...parsedCompletedTrails,
-          ])
-        );
-      }
-
-      /*
-      * If this ride is linked to an XTrail trail,
-      * keep the trail in Saved Trails as well.
-      *
-      * Do not create duplicates, and do not bypass
-      * the Free Plan saved-trail limit.
-      */
-      if (savedRide.trailId && selectedTrail) {
-        const storedSavedTrails =
-          localStorage.getItem("xtrail-saved-trails");
-
-        const parsedSavedTrails: SavedTrail[] =
-          storedSavedTrails
-            ? JSON.parse(storedSavedTrails)
-            : [];
-
-        const trailAlreadySaved =
-          parsedSavedTrails.some(
-            (savedTrail) =>
-              savedTrail.trailId === savedRide.trailId
-          );
-
-        if (trailAlreadySaved) {
-          savedTrailResult = "already_saved";
-        } else {
-          const uniqueSavedTrailCount = new Set(
-            parsedSavedTrails.map(
-              (savedTrail) => savedTrail.trailId
-            )
-          ).size;
-
-          const savedTrailsAccess =
-            getSavedTrailsAccess(
-              currentUserAccess,
-              uniqueSavedTrailCount
-            );
-
-          if (savedTrailsAccess.isLimitReached) {
-            savedTrailResult = "limit_reached";
-          } else {
-            const savedTrail: SavedTrail = {
-              id: crypto.randomUUID(),
-              trailId: selectedTrail.id,
-              trailName: selectedTrail.name,
-              trailImageUrl: selectedTrail.imageUrl,
-              location: selectedTrail.location,
-              province: selectedTrail.province,
-              country: selectedTrail.country,
-              difficulty: selectedTrail.difficulty,
-              trailType: selectedTrail.trailType,
-              savedAt: savedRide.finishedAt,
-            };
-
-            localStorage.setItem(
-              "xtrail-saved-trails",
-              JSON.stringify([
-                savedTrail,
-                ...parsedSavedTrails,
-              ])
-            );
-
-            savedTrailResult = "saved";
-          }
-        }
-      }
-
-      let rideSavedMessage =
-        "Your ride was saved to Ride History.";
-
-      if (savedRide.trailId) {
-        if (savedTrailResult === "saved") {
-          rideSavedMessage =
-            `${savedRide.trailName} was added to Ride History, Completed Trails, and Saved Trails.`;
-        } else if (savedTrailResult === "already_saved") {
-          rideSavedMessage =
-            `${savedRide.trailName} was added to Ride History and Completed Trails. It is already in Saved Trails.`;
-        } else if (savedTrailResult === "limit_reached") {
-          rideSavedMessage =
-            `${savedRide.trailName} was added to Ride History and Completed Trails. Your Free Plan Saved Trails limit of ${FREE_PLAN_SAVED_TRAILS_LIMIT} is already full.`;
-        } else {
-          rideSavedMessage =
-            `${savedRide.trailName} was added to Ride History and Completed Trails.`;
-        }
-      }
-
-      showNotification({
-        title: "Ride saved",
-        message: rideSavedMessage,
-        variant: "success",
-      });
-
-      /*
-       * Only reset the global ride session after
-       * saving succeeded.
-       */
+      if (!captured.finishedAt) throw new Error("The stopped recording has no finish time. Its checkpoint has been kept.");
+      const id = await recordingRideId(userId, captured.startedAt, vehicle.id);
+      const savedRide: SavedRide = {
+        id, trailId: selectedTrail?.id,
+        trailName: selectedTrail?.name ?? "Unplanned Ride",
+        trailImageUrl: selectedTrail?.imageUrl,
+        durationSeconds: captured.durationSeconds,
+        distanceKm: Number(captured.distanceKm.toFixed(2)),
+        avgSpeedKmh: Number((captured.durationSeconds > 0 ? captured.distanceKm / (captured.durationSeconds / 3600) : 0).toFixed(1)),
+        finishedAt: captured.finishedAt, vehicleId: vehicle.id,
+        vehicleName: vehicle.name, vehicleType: vehicle.type,
+        coverImageUrl: selectedTrail?.imageUrl ?? vehicle.bannerImage ?? vehicle.image,
+        galleryImages: [], routePathData: buildRoutePathData(captured.pathPoints),
+        recordingEngine: "demo",
+      };
+      await saveRecording(savedRide);
+      if (!mounted.current) return;
+      // The ride + photos + pending operation have committed before this reset.
       resetRide();
-      isSavingRideRef.current = false;
+      showNotification({ title: "Ride saved on this device", message: "Open Ride History to view it or add photos. Cloud backup runs when XTrail is open and connected. Check Ride History for its status.", variant: "success" });
     } catch (error) {
+      if (mounted.current) showNotification({ title: "Save failed", message: error instanceof Error ? error.message : "Your recording checkpoint has been kept. Please retry.", variant: "error" });
+    } finally {
       isSavingRideRef.current = false;
-
-      console.error(
-        "Failed to save ride:",
-        error
-      );
-
-      showNotification({
-        title: "Save failed",
-        message:
-          "XTrail could not save this ride. Please try again.",
-        variant: "error",
-      });
+      if (mounted.current) setIsSavingRide(false);
     }
   };
 
@@ -619,7 +406,7 @@ export function RecordRide() {
             </h1>
 
             <p className="mt-1 text-sm text-neutral-400">
-              Track your off-road adventure
+              Demo recording · simulated route and measurements
             </p>
           </div>
 
@@ -1336,26 +1123,17 @@ export function RecordRide() {
               </div>
             </div>
 
-            {selectedTrail && (
-              <div className="mt-3 rounded-2xl border border-emerald-500/20 bg-emerald-500/10 p-3">
-                <p className="text-xs font-semibold text-emerald-400">
-                  Trail Updates
-                </p>
-
-                <p className="mt-1 text-sm text-neutral-300">
-                  Saving this ride will add{" "}
-                  {selectedTrail.name} to Completed Trails and
-                  add it to Saved Trails if it is not already
-                  saved and your plan has room.
-                </p>
-              </div>
-            )}
+            <p className="mt-3 text-sm text-neutral-400">
+              Saves to this account on this device. Cloud backup runs when XTrail is open and connected. Check Ride History for its status.
+              {selectedTrail ? " Completed Trails updates from this saved ride. Saved Trails is managed separately." : ""}
+            </p>
 
             <div className="mt-5 grid grid-cols-2 gap-3">
               <Button
                 type="button"
                 variant="outline"
                 onClick={handleDiscardRide}
+                disabled={isSavingRide}
                 className="border-neutral-700 text-neutral-300"
               >
                 Discard
@@ -1364,10 +1142,10 @@ export function RecordRide() {
               <Button
                 type="button"
                 onClick={handleSaveRide}
-                disabled={!rideVehicle}
+                disabled={!rideVehicle || isSavingRide || ridesLoading || Boolean(ridesError)}
                 className="bg-emerald-600 text-white hover:bg-emerald-500"
               >
-                Save Ride
+                {isSavingRide ? "Saving on device…" : "Save Ride"}
               </Button>
             </div>
           </div>

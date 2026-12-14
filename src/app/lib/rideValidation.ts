@@ -48,6 +48,9 @@ export function validateLocalRide(value: unknown): asserts value is SavedRide {
       !nonNegative(value.avgSpeedKmh) || !date(value.finishedAt)) {
     throw new Error("The ride has invalid details. Its existing stored copy has not been replaced.");
   }
+  if (value.recordingEngine !== undefined && !["demo", "gps"].includes(value.recordingEngine as string)) {
+    throw new Error("The ride recording engine is invalid.");
+  }
   for (const key of ["trailId", "vehicleName", "vehicleType", "routePathData"] as const) {
     if (value[key] !== undefined && typeof value[key] !== "string") {
       throw new Error(`The ride field ${key} is invalid.`);
