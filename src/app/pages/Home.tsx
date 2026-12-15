@@ -1,5 +1,11 @@
 import { useAccountRides } from "../context/AccountRidesContext";
-import { useState, useRef, useEffect } from 'react';
+import {
+  useState,
+  useRef,
+  useEffect,
+  lazy,
+  Suspense,
+} from 'react';
 import { Link, useSearchParams } from 'react-router';
 import {
   ZoomIn,
@@ -41,6 +47,11 @@ import {
 
 import { type CompletedTrail } from "../types/completedTrail";
 import { type SavedTrail } from "../types/savedTrail";
+
+const DiscoveryMap =
+  import.meta.env.MODE === "maptest"
+    ? lazy(() => import("../components/DiscoveryMap"))
+    : null;
 
 type MapStyle = '3d-terrain' | 'topographic';
 type DiscoverFeed = 'nearby' | 'popular';
@@ -653,6 +664,19 @@ export function Home() {
   return (
     <div className="relative min-h-screen bg-neutral-950 flex flex-col">
       {/* Map Section */}
+      {DiscoveryMap ? (
+        <Suspense
+          fallback={
+            <div className="flex h-[55vh] min-h-[400px] items-center justify-center bg-neutral-950">
+              <p className="text-sm text-neutral-400">
+                Preparing XTrail map...
+              </p>
+            </div>
+          }
+        >
+          <DiscoveryMap />
+        </Suspense>
+      ) : (
       <div className="relative h-[55vh] bg-neutral-900 overflow-hidden touch-pan-y">
         {/* Map Container with Pan & Zoom */}
         <div 
@@ -1065,6 +1089,7 @@ export function Home() {
           </div>
         )}
       </div>
+      )}
 
       {/* XTrail Discovery Hub */}
       <section className="border-b border-neutral-800 bg-neutral-950 px-4 py-5">
