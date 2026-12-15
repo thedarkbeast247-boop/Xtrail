@@ -1,410 +1,362 @@
 import { useEffect, useRef, useState } from "react";
-
 import {
-  Map as MapLibreMap,
-  LngLatBounds,
-  NavigationControl,
-  setWorkerUrl,
+  Map as MapLibreMap, LngLatBounds, NavigationControl, setWorkerUrl,
 } from "maplibre-gl";
-
 import "maplibre-gl/dist/maplibre-gl.css";
-
+import { useUserAccess } from "../context/UserAccessContext";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
-
-setWorkerUrl(workerUrl);
-
+import { Check, Layers, LocateFixed, Mountain, Navigation, Route, X } from "lucide-react";
 import {
-  X,
-  Route,
-  Mountain,
-  Navigation,
-  LocateFixed,
-} from "lucide-react";
-
-import {
-  discoveryTestTrail,
+  discoveryTestTrail as trail,
   discoveryTestRouteGeoJSON,
 } from "../data/discoveryTestTrail";
 
-const MAP_STYLE =
-  "https://tiles.openfreemap.org/styles/liberty";
+setWorkerUrl(workerUrl);
 
-const ROUTE_SOURCE = "xtrail-route-source";
-const ROUTE_OUTLINE = "xtrail-route-outline";
-const ROUTE_LINE = "xtrail-route-line";
-const ROUTE_TOUCH = "xtrail-route-touch";
+const styles = {
+  Standard: "https://tiles.openfreemap.org/styles/liberty",
+  Dark: "https://tiles.openfreemap.org/styles/dark",
+};
+type View = keyof typeof styles;
+type Style = ReturnType<MapLibreMap["getStyle"]>;
+const SOURCE = "xtrail-route-source";
+const OUTLINE = "xtrail-route-outline";
+const LINE = "xtrail-route-line";
+const TOUCH = "xtrail-route-touch";
+
+function fitTrail(map: MapLibreMap, duration = 500) {
+  const bounds = new LngLatBounds();
+  trail.routePoints.forEach(({ lng, lat }) => bounds.extend([lng, lat]));
+  map.fitBounds(bounds, {
+    padding: { top: 65, bottom: 65, left: 45, right: 65 },
+    maxZoom: 16, duration,
+  });
+}
+
+function addTrail(map: MapLibreMap) {
+  map.addSource(SOURCE, { type: "geojson", data: discoveryTestRouteGeoJSON });
+  const layout = { "line-cap": "round", "line-join": "round" } as const;
+  map.addLayer({
+    id: OUTLINE, type: "line", source: SOURCE, layout,
+    paint: { "line-color": "#171717", "line-width": 8, "line-opacity": 0.9 },
+  });
+  map.addLayer({
+    id: LINE, type: "line", source: SOURCE, layout,
+    paint: { "line-color": "#ef1b24", "line-width": 5 },
+  });
+  map.addLayer({
+    id: TOUCH, type: "line", source: SOURCE, layout,
+    paint: { "line-width": 30, "line-opacity": 0 },
+  });
+}
+
+function paintTrail(map: MapLibreMap, selected: boolean, view: View) {
+  if (!map.getLayer(LINE)) return;
+  map.setPaintProperty(LINE, "line-color", selected ? "#facc15" : "#ef1b24");
+  map.setPaintProperty(LINE, "line-width", selected ? 7 : 5);
+  map.setPaintProperty(OUTLINE, "line-width", selected ? 11 : 8);
+  map.setPaintProperty(OUTLINE, "line-color",
+    view === "Dark" && !selected ? "#ffddd8" : "#171717");
+}
+
+// The two OpenFreeMap styles share tile sources, fonts and sprites.
+// Only add background layers. The camera and XTrail source stay in place.
+function addDarkLayers(map: MapLibreMap, dark: Style) {
+  const base = map.getStyle();
+  const spriteUrl = (sprite: Style["sprite"]) =>
+    Array.isArray(sprite) ? sprite.find(entry => entry.id === "default")?.url : sprite;
+  if (dark.version !== 8 || !dark.layers?.length ||
+      spriteUrl(dark.sprite) !== spriteUrl(base.sprite) || dark.glyphs !== base.glyphs ||
+      dark.layers[0].type !== "background") {
+    throw new Error("Unexpected Dark style");
+  }
+  for (const [id, source] of Object.entries(dark.sources)) {
+    const existing = base.sources[id];
+    if (!existing || existing.type !== source.type ||
+        ("url" in source && (!("url" in existing) || existing.url !== source.url))) {
+      throw new Error("Incompatible background source");
+    }
+  }
+  const added: string[] = [];
+  try {
+    for (const layer of dark.layers) {
+      if (layer.layout?.visibility === "none") continue;
+      const id = "xt-dark-" + layer.id;
+      map.addLayer({ ...layer, id }, OUTLINE);
+      if (!map.getLayer(id)) throw new Error("Dark layer unavailable");
+      added.push(id);
+    }
+    return added;
+  } catch (error) {
+    for (const id of added.reverse()) map.removeLayer(id);
+    throw error;
+  }
+}
+
+// Small schematic previews avoid starting two extra WebGL maps on Android.
+function Preview({ view }: { view: View }) {
+  const dark = view === "Dark";
+  return (
+    <svg aria-hidden="true" viewBox="0 0 150 68"
+      className="block h-16 w-full rounded-lg" preserveAspectRatio="xMidYMid slice">
+      <rect width="150" height="68" fill={dark ? "#13181d" : "#f8f4f0"} />
+      <path d="M0 0H102L80 15 83 39 50 57 22 43 0 60Z" fill={dark ? "#21392f" : "#c2dfb1"} />
+      <path d="M120 -5Q87 18 114 34T98 75H165V-5Z" fill={dark ? "#164563" : "#89c9ee"} />
+      <g fill="none" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M0 28L32 25 57 0M11 70L38 34 85 18 130 24M49 69L83 39 101 54 149 53"
+          stroke={dark ? "#63737f" : "#fff"} strokeWidth="3" />
+        <path d="M-4 64L25 51 51 43 69 28 101 7 113 -4" stroke={dark ? "#95a1aa" : "#e6af62"} strokeWidth="4" />
+        <path d="M32 42L45 20 64 17 83 30 72 49 52 39Z" stroke="#211a19" strokeWidth="5" />
+        <path d="M32 42L45 20 64 17 83 30 72 49 52 39Z" stroke="#ff4747" strokeWidth="3" />
+      </g>
+    </svg>
+  );
+}
+
+function readView(key: string): View {
+  try {
+    return window.localStorage.getItem(key) === "Dark" ? "Dark" : "Standard";
+  } catch {
+    return "Standard";
+  }
+}
+
+function saveView(key: string, view: View) {
+  try {
+    window.localStorage.setItem(key, view);
+  } catch {
+    console.warn("XTrail could not save the map preference on this device.");
+  }
+}
 
 export default function DiscoveryMap() {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const { currentUserId } = useUserAccess();
+  const preferenceKey = "xtrail:discovery:view:v1:" +
+    (currentUserId ? "user:" + currentUserId : "guest");
+  return <AccountMap key={preferenceKey} preferenceKey={preferenceKey} />;
+}
 
+function AccountMap({ preferenceKey }: { preferenceKey: string }) {
+  const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
-
+  const standardIds = useRef<string[]>([]);
+  const darkIds = useRef<string[]>([]);
+  const request = useRef<AbortController | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const [view, setView] = useState<View>("Standard");
+  const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [mapError, setMapError] =
-  useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [attempt, setAttempt] = useState(0);
 
-  function fitTrail(map: MapLibreMap, duration = 600) {
-    const bounds = new LngLatBounds();
-
-    discoveryTestTrail.routePoints.forEach((point) => {
-      bounds.extend([point.lng, point.lat]);
-    });
-
-    map.fitBounds(bounds, {
-      padding: {
-        top: 65,
-        bottom: 65,
-        left: 45,
-        right: 65,
-      },
-      maxZoom: 16,
-      duration,
-    });
-  }
-
-  function updateSelection(
-    map: MapLibreMap,
-    isSelected: boolean
-  ) {
-    if (!map.getLayer(ROUTE_LINE)) return;
-
-    map.setPaintProperty(
-      ROUTE_LINE,
-      "line-color",
-      isSelected ? "#facc15" : "#ef1b24"
-    );
-
-    map.setPaintProperty(
-      ROUTE_LINE,
-      "line-width",
-      isSelected ? 7 : 5
-    );
-
-    map.setPaintProperty(
-      ROUTE_OUTLINE,
-      "line-width",
-      isSelected ? 11 : 8
-    );
-
-    setSelected(isSelected);
+  function dismiss() {
+    request.current?.abort();
+    request.current = null;
+    setBusy(false);
+    setOpen(false);
+    setNotice("");
+    trigger.current?.focus({ preventScroll: true });
   }
 
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) {
-      return;
-    }
+    if (open) close.current?.focus({ preventScroll: true });
+  }, [open]);
 
+  useEffect(() => {
+    if (!container.current) return;
     let map: MapLibreMap;
-
+    setLoading(true);
+    setError("");
+    setSelected(false);
+    setView("Standard");
+    standardIds.current = [];
+    darkIds.current = [];
     try {
       map = new MapLibreMap({
-        container: containerRef.current,
-        style: MAP_STYLE,
-
-        center: [28.128, -25.809],
-        zoom: 13,
-
-        pitch: 0,
-        bearing: 0,
-        maxPitch: 0,
-
-        dragRotate: false,
-        touchPitch: false,
-
-        attributionControl: {
-          compact: false,
-        },
+        container: container.current, style: styles.Standard,
+        center: [28.128, -25.809], zoom: 13, pitch: 0, bearing: 0,
+        maxPitch: 0, dragRotate: false, touchPitch: false,
+        attributionControl: { compact: false },
       });
-        } catch (error) {
-      console.error("MapLibre startup error:", error);
-
+    } catch (cause) {
+      console.error("XTrail map startup", cause);
       setLoading(false);
-
-      setMapError(
-        error instanceof Error
-          ? error.message
-          : String(error)
-      );
-
+      setError("Could not start the map on this device.");
       return;
     }
-
     mapRef.current = map;
-
     map.touchZoomRotate.disableRotation();
-
-    map.addControl(
-      new NavigationControl({
-        showCompass: false,
-        showZoom: true,
-      }),
-      "top-right"
-    );
-
-    const loadingTimeout = window.setTimeout(() => {
+    map.addControl(new NavigationControl({ showCompass: false, showZoom: true }), "top-right");
+    const timer = window.setTimeout(() => {
       setLoading(false);
-
-      setMapError(
-        (previous) =>
-          previous ?? "Map loading timed out after 20 seconds."
-      );
+      setError("Map loading timed out. Check your connection.");
     }, 20000);
 
-    map.on("load", () => {
-      window.clearTimeout(loadingTimeout);
-
-      // XTrail's own route data.
-
-      map.addSource(ROUTE_SOURCE, {
-        type: "geojson",
-        data: discoveryTestRouteGeoJSON,
-      });
-
-      // Dark outline for visibility.
-
-      map.addLayer({
-        id: ROUTE_OUTLINE,
-        type: "line",
-        source: ROUTE_SOURCE,
-
-        layout: {
-          "line-cap": "round",
-          "line-join": "round",
-        },
-
-        paint: {
-          "line-color": "#171717",
-          "line-width": 8,
-          "line-opacity": 0.85,
-        },
-      });
-
-      // Visible XTrail route.
-
-      map.addLayer({
-        id: ROUTE_LINE,
-        type: "line",
-        source: ROUTE_SOURCE,
-
-        layout: {
-          "line-cap": "round",
-          "line-join": "round",
-        },
-
-        paint: {
-          "line-color": "#ef1b24",
-          "line-width": 5,
-        },
-      });
-
-      // Wider invisible touch area for mobile users.
-
-      map.addLayer({
-        id: ROUTE_TOUCH,
-        type: "line",
-        source: ROUTE_SOURCE,
-
-        layout: {
-          "line-cap": "round",
-          "line-join": "round",
-        },
-
-        paint: {
-          "line-width": 30,
-          "line-opacity": 0,
-        },
-      });
-
-      // Select only XTrail's own route.
-
-      map.on("click", (event) => {
-        const matches = map.queryRenderedFeatures(
-          event.point,
-          {
-            layers: [ROUTE_TOUCH],
-          }
-        );
-
-        updateSelection(map, matches.length > 0);
-      });
-
-      map.on("mouseenter", ROUTE_TOUCH, () => {
-        map.getCanvas().style.cursor = "pointer";
-      });
-
-      map.on("mouseleave", ROUTE_TOUCH, () => {
-        map.getCanvas().style.cursor = "";
-      });
-
-      fitTrail(map, 0);
-
-      setLoading(false);
-      setMapError(null);    
-    });
-
     map.on("error", (event) => {
-      console.error("XTrail map error:", event.error);
-
+      // A single missing tile should not block an otherwise usable map.
+      console.warn("XTrail map", event.error);
+    });
+    map.once("load", async () => {
+      window.clearTimeout(timer);
+      try {
+        standardIds.current = map.getStyle().layers
+          .filter(layer => layer.layout?.visibility !== "none")
+          .map(layer => layer.id);
+        addTrail(map);
+        fitTrail(map, 0);
+        map.on("click", (event) => {
+          const hits = map.queryRenderedFeatures(event.point, { layers: [TOUCH] });
+          setSelected(hits.length > 0);
+        });
+        map.on("mouseenter", TOUCH, () => { map.getCanvas().style.cursor = "pointer"; });
+        map.on("mouseleave", TOUCH, () => { map.getCanvas().style.cursor = ""; });
+        setError("");
+        // Keep the loading cover in place until the saved view is ready.
+        if (readView(preferenceKey) === "Dark") {
+          await choose("Dark", true);
+          if (mapRef.current !== map) return;
+        }
+      } catch (cause) {
+        console.error("XTrail route", cause);
+        setError("Unable to display the test trail.");
+      }
       setLoading(false);
-
-      setMapError(
-        event.error?.message ||
-        "Unknown MapLibre error"
-      );
     });
-
-    const resizeObserver = new ResizeObserver(() => {
-      map.resize();
-    });
-
-    resizeObserver.observe(containerRef.current);
-
+    const observer = new ResizeObserver(() => map.resize());
+    observer.observe(container.current);
     return () => {
-      window.clearTimeout(loadingTimeout);
-      resizeObserver.disconnect();
-
-      map.remove();
+      window.clearTimeout(timer);
+      request.current?.abort();
+      request.current = null;
+      observer.disconnect();
       mapRef.current = null;
+      map.remove();
     };
-  }, []);
+  }, [attempt, preferenceKey]);
 
+  useEffect(() => {
+    if (mapRef.current && !loading && !error) paintTrail(mapRef.current, selected, view);
+  }, [view, selected, loading, error]);
+
+  async function choose(next: View, restoring = false) {
+    const map = mapRef.current;
+    if (!map || request.current) return;
+    if (!restoring && next === view) {
+      saveView(preferenceKey, next);
+      return dismiss();
+    }
+    setNotice("");
+    if (next === "Dark" && !darkIds.current.length) {
+      const controller = new AbortController();
+      request.current = controller;
+      setBusy(true);
+      const timer = window.setTimeout(() => controller.abort(), 12000);
+      try {
+        const response = await fetch(styles.Dark, { signal: controller.signal });
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const style: Style = await response.json();
+        if (mapRef.current !== map || request.current !== controller) return;
+        darkIds.current = addDarkLayers(map, style);
+      } catch (cause) {
+        if (request.current === controller) {
+          console.warn("XTrail Dark style", cause);
+          setNotice("Dark could not load. Standard is still active. Tap Dark to retry.");
+        }
+        return;
+      } finally {
+        window.clearTimeout(timer);
+        if (request.current === controller) {
+          request.current = null;
+          setBusy(false);
+        }
+      }
+    }
+    for (const id of standardIds.current) {
+      map.setLayoutProperty(id, "visibility", next === "Standard" ? "visible" : "none");
+    }
+    for (const id of darkIds.current) {
+      map.setLayoutProperty(id, "visibility", next === "Dark" ? "visible" : "none");
+    }
+    setView(next);
+    if (!restoring) {
+      saveView(preferenceKey, next);
+      dismiss();
+    }
+  }
+
+  const control = "absolute right-2.5 z-10 flex h-11 w-11 items-center justify-center rounded-xl bg-white text-neutral-900 shadow-lg";
   return (
-    <div className="relative h-[55vh] min-h-[400px] w-full overflow-hidden bg-neutral-900">
-
-        {/* Interactive map */}
-
-      <div
-        ref={containerRef}
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          width: "100%",
-          height: "100%",
-          touchAction: "none",
-        }}
-      />
-
-      {/* Private development indicator */}
-
+    <div className="relative isolate h-[55vh] min-h-[400px] w-full overflow-hidden bg-neutral-900">
+      <div ref={container} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", touchAction: "none" }} />
       <div className="pointer-events-none absolute left-3 top-3 z-10 rounded-full bg-black/85 px-3 py-1.5 text-xs font-medium text-white">
         Private test route
       </div>
-
-      {/* Reset map position */}
-
-      <button
-        type="button"
-        aria-label="Show entire trail"
-        onClick={() => {
-          if (mapRef.current) {
-            fitTrail(mapRef.current);
-          }
-        }}
-        className="absolute right-2.5 top-20 z-10 flex h-10 w-10 items-center justify-center rounded-xl bg-white text-neutral-900 shadow-lg"
-      >
-        <LocateFixed size={20} />
-      </button>
-
-      {/* Loading state */}
-
-      {loading && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-neutral-950">
-          <div className="text-center">
-            <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-neutral-700 border-t-red-600" />
-
-            <p className="text-sm text-neutral-300">
-              Loading XTrail map...
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Map loading error */}
-
-      {mapError && (
-        <div className="absolute inset-x-4 top-32 z-20 rounded-2xl border border-red-900 bg-neutral-950 p-4 text-center">
-          <p className="font-medium text-white">
-            Map unavailable
-          </p>
-
-            <p className="mt-2 break-words text-sm text-red-400">
-                {mapError}
-            </p>
-        </div>
-      )}
-
-      {/* Selected trail information */}
-
-      {selected && (
-        <div className="absolute bottom-14 left-3 right-3 z-20 rounded-2xl border border-neutral-700 bg-neutral-950/95 p-4 text-white shadow-2xl">
-
+      {!loading && !error && <>
+        <button type="button" className={control + " top-20"} aria-label="Show entire trail"
+          onClick={() => mapRef.current && fitTrail(mapRef.current)}>
+          <LocateFixed size={20} />
+        </button>
+        <button ref={trigger} type="button" className={control + " top-32"}
+          aria-expanded={open} aria-label="Map settings" onClick={() => setOpen(true)}>
+          <Layers size={21} />
+        </button>
+      </>}
+      {loading && <div role="status" className="absolute inset-0 z-20 grid place-items-center bg-neutral-950 text-sm text-white">
+        Loading XTrail map…
+      </div>}
+      {error && <div role="alert" className="absolute inset-x-4 top-32 z-20 rounded-2xl bg-neutral-950 p-4 text-center text-white">
+        <p>{error}</p>
+        <button type="button" className="mt-3 rounded-xl bg-red-600 px-5 py-2" onClick={() => setAttempt(n => n + 1)}>Retry</button>
+      </div>}
+      {selected && !open && !error && (
+        <section aria-label="Selected trail" className="absolute inset-x-3 bottom-14 z-20 mx-auto max-h-[42%] max-w-md overflow-auto rounded-2xl border border-neutral-700 bg-neutral-950/95 p-3 text-white shadow-xl">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <p className="text-xs font-medium uppercase tracking-wider text-yellow-400">
-                Test trail
-              </p>
-
-              <h3 className="mt-1 text-lg font-bold">
-                {discoveryTestTrail.name}
-              </h3>
+              <p className="text-xs uppercase tracking-wider text-yellow-400">Test trail</p>
+              <h3 className="text-lg font-bold">{trail.name}</h3>
             </div>
-
-            <button
-              type="button"
-              aria-label="Close trail details"
-              onClick={() => {
-                if (mapRef.current) {
-                  updateSelection(mapRef.current, false);
-                }
-              }}
-              className="rounded-full bg-neutral-800 p-2"
-            >
-              <X size={18} />
-            </button>
+            <button type="button" aria-label="Close trail details" onClick={() => setSelected(false)}
+              className="rounded-full bg-neutral-800 p-3"><X size={17} /></button>
           </div>
-
-          <div className="mt-3 flex flex-wrap items-center gap-4 text-sm">
-            <div className="flex items-center gap-2">
-              <Route size={16} className="text-red-500" />
-
-              {discoveryTestTrail.lengthKm.toFixed(2)} km
-            </div>
-
-            <div className="flex items-center gap-2">
-              <Mountain
-                size={16}
-                className="text-orange-400"
-              />
-
-              {discoveryTestTrail.difficulty}
-            </div>
+          <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
+            <span className="flex items-center gap-1"><Route size={16} className="text-red-500" />{trail.lengthKm.toFixed(2)} km</span>
+            <span className="flex items-center gap-1"><Mountain size={16} className="text-orange-400" />{trail.difficulty}</span>
           </div>
-
-          <div className="mt-3 flex flex-wrap gap-2">
-            {discoveryTestTrail.vehicleClass.map(
-              (vehicle) => (
-                <span
-                  key={vehicle}
-                  className="rounded-full bg-neutral-800 px-3 py-1 text-xs text-neutral-200"
-                >
-                  {vehicle}
-                </span>
-              )
-            )}
+          <div aria-label="Permitted vehicles" className="mt-2 flex flex-wrap gap-2">
+            {trail.vehicleClass.map(vehicle => <span key={vehicle} className="rounded-full bg-neutral-800 px-3 py-1 text-xs">{vehicle}</span>)}
           </div>
-
-          <button
-            type="button"
-            disabled
-            className="mt-3 flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-neutral-800 py-2 text-xs text-neutral-400"
-          >
-            <Navigation size={15} />
-
-            Directions unavailable — entrance unverified
+          <button type="button" disabled className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-neutral-800 py-2 text-xs text-neutral-400">
+            <Navigation size={14} /> Directions unavailable — entrance unverified
           </button>
-
+        </section>
+      )}
+      {open && (
+        <div className="absolute inset-x-0 top-0 bottom-14 z-30" onKeyDown={e => { if (e.key === "Escape") dismiss(); }}>
+          <button type="button" tabIndex={-1} aria-label="Dismiss settings" className="absolute inset-0 h-full w-full bg-black/20" onClick={dismiss} />
+          <section role="dialog" aria-label="Map settings" className="absolute inset-x-3 bottom-0 mx-auto max-h-full max-w-md overflow-auto rounded-3xl border border-white/15 bg-neutral-950 p-4 text-white shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold">Map settings</h3>
+              <button ref={close} type="button" aria-label="Close map settings" onClick={dismiss} className="rounded-full bg-neutral-800 p-3"><X size={17} /></button>
+            </div>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-widest text-neutral-400">Map type</p>
+            <div className="grid grid-cols-2 gap-3">
+              {(["Standard", "Dark"] as const).map(item => (
+                <button key={item} type="button" aria-pressed={view === item} disabled={busy}
+                  className={"rounded-xl border-2 p-1.5 text-sm font-semibold " + (view === item ? "border-red-500 bg-red-500/10" : "border-neutral-700 bg-neutral-900")}
+                  onClick={() => void choose(item)}>
+                  <Preview view={item} />
+                  <span className="mt-1 flex items-center justify-center gap-1">
+                    {item}{view === item && <Check size={16} className="text-red-400" />}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <p role="status" className="mt-3 text-xs text-neutral-300">{busy ? "Loading Dark…" : notice || "Your trail stays selected when you change views."}</p>
+          </section>
         </div>
       )}
     </div>
