@@ -1,3 +1,4 @@
+import { offRoadLayers } from "./offRoadLayers";
 import { useEffect, useRef, useState } from "react";
 import {
   Map as MapLibreMap, LngLatBounds, NavigationControl, setWorkerUrl,
@@ -17,7 +18,7 @@ const styles = {
   Standard: "https://tiles.openfreemap.org/styles/liberty",
   Dark: "https://tiles.openfreemap.org/styles/dark",
 };
-type View = keyof typeof styles;
+type View = keyof typeof styles | "Off-Road";
 type Style = ReturnType<MapLibreMap["getStyle"]>;
 const SOURCE = "xtrail-route-source";
 const OUTLINE = "xtrail-route-outline";
@@ -93,19 +94,48 @@ function addDarkLayers(map: MapLibreMap, dark: Style) {
   }
 }
 
+// Insert above the Liberty roads and below labels and the selectable XTrail route.
+function addOffRoad(map: MapLibreMap): string[] {
+  const style = map.getStyle();
+  const road = style.layers.find(layer =>
+    layer.type === "line" && layer["source-layer"] === "transportation"
+  );
+  if (!road || road.type !== "line" || typeof road.source !== "string" ||
+      style.sources[road.source]?.type !== "vector") {
+    throw new Error("Liberty transportation source unavailable");
+  }
+  const before = style.layers.find(layer => layer.type === "symbol")?.id ?? OUTLINE;
+  const added: string[] = [];
+  try {
+    for (const layer of offRoadLayers(road.source)) {
+      map.addLayer(layer, before);
+      if (!map.getLayer(layer.id)) throw new Error("Missing " + layer.id);
+      added.push(layer.id);
+    }
+    return added;
+  } catch (cause) {
+    for (const id of added.reverse()) map.removeLayer(id);
+    throw cause;
+  }
+}
+
 // Small schematic previews avoid starting two extra WebGL maps on Android.
 function Preview({ view }: { view: View }) {
   const dark = view === "Dark";
   return (
     <svg aria-hidden="true" viewBox="0 0 150 68"
       className="block h-16 w-full rounded-lg" preserveAspectRatio="xMidYMid slice">
-      <rect width="150" height="68" fill={dark ? "#13181d" : "#f8f4f0"} />
+      <rect width="150" height="68" fill={view === "Off-Road" ? "#eee7d2" : dark ? "#13181d" : "#f8f4f0"} />
       <path d="M0 0H102L80 15 83 39 50 57 22 43 0 60Z" fill={dark ? "#21392f" : "#c2dfb1"} />
       <path d="M120 -5Q87 18 114 34T98 75H165V-5Z" fill={dark ? "#164563" : "#89c9ee"} />
       <g fill="none" strokeLinecap="round" strokeLinejoin="round">
         <path d="M0 28L32 25 57 0M11 70L38 34 85 18 130 24M49 69L83 39 101 54 149 53"
           stroke={dark ? "#63737f" : "#fff"} strokeWidth="3" />
         <path d="M-4 64L25 51 51 43 69 28 101 7 113 -4" stroke={dark ? "#95a1aa" : "#e6af62"} strokeWidth="4" />
+        {view === "Off-Road" && <>
+          <path d="M0 20L27 32 45 10 81 28 131 8" stroke="#77401d" strokeDasharray="7 4" strokeWidth="3" />
+          <path d="M57 70L80 51 124 42 150 20" stroke="#006b70" strokeDasharray="5 3" strokeWidth="3" />
+        </>}
         <path d="M32 42L45 20 64 17 83 30 72 49 52 39Z" stroke="#211a19" strokeWidth="5" />
         <path d="M32 42L45 20 64 17 83 30 72 49 52 39Z" stroke="#ff4747" strokeWidth="3" />
       </g>
@@ -115,7 +145,8 @@ function Preview({ view }: { view: View }) {
 
 function readView(key: string): View {
   try {
-    return window.localStorage.getItem(key) === "Dark" ? "Dark" : "Standard";
+    const saved = window.localStorage.getItem(key);
+    return saved === "Dark" || saved === "Off-Road" ? saved : "Standard";
   } catch {
     return "Standard";
   }
@@ -140,6 +171,7 @@ function AccountMap({ preferenceKey }: { preferenceKey: string }) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const standardIds = useRef<string[]>([]);
+  const offRoadIds = useRef<string[]>([]);
   const darkIds = useRef<string[]>([]);
   const request = useRef<AbortController | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -175,6 +207,7 @@ function AccountMap({ preferenceKey }: { preferenceKey: string }) {
     setView("Standard");
     standardIds.current = [];
     darkIds.current = [];
+    offRoadIds.current = [];
     try {
       map = new MapLibreMap({
         container: container.current, style: styles.Standard,
@@ -216,8 +249,9 @@ function AccountMap({ preferenceKey }: { preferenceKey: string }) {
         map.on("mouseleave", TOUCH, () => { map.getCanvas().style.cursor = ""; });
         setError("");
         // Keep the loading cover in place until the saved view is ready.
-        if (readView(preferenceKey) === "Dark") {
-          await choose("Dark", true);
+        const saved = readView(preferenceKey);
+        if (saved !== "Standard") {
+          await choose(saved, true);
           if (mapRef.current !== map) return;
         }
       } catch (cause) {
@@ -250,6 +284,15 @@ function AccountMap({ preferenceKey }: { preferenceKey: string }) {
       return dismiss();
     }
     setNotice("");
+    if (next === "Off-Road" && !offRoadIds.current.length) {
+      try {
+        offRoadIds.current = addOffRoad(map);
+      } catch (cause) {
+        console.warn("XTrail Off-Road layers", cause);
+        setNotice("Off-Road could not load. Tap Off-Road to retry.");
+        return;
+      }
+    }
     if (next === "Dark" && !darkIds.current.length) {
       const controller = new AbortController();
       request.current = controller;
@@ -264,7 +307,7 @@ function AccountMap({ preferenceKey }: { preferenceKey: string }) {
       } catch (cause) {
         if (request.current === controller) {
           console.warn("XTrail Dark style", cause);
-          setNotice("Dark could not load. Standard is still active. Tap Dark to retry.");
+          setNotice("Dark could not load. Tap Dark to retry.");
         }
         return;
       } finally {
@@ -276,10 +319,13 @@ function AccountMap({ preferenceKey }: { preferenceKey: string }) {
       }
     }
     for (const id of standardIds.current) {
-      map.setLayoutProperty(id, "visibility", next === "Standard" ? "visible" : "none");
+      map.setLayoutProperty(id, "visibility", next === "Dark" ? "none" : "visible");
     }
     for (const id of darkIds.current) {
       map.setLayoutProperty(id, "visibility", next === "Dark" ? "visible" : "none");
+    }
+    for (const id of offRoadIds.current) {
+      map.setLayoutProperty(id, "visibility", next === "Off-Road" ? "visible" : "none");
     }
     setView(next);
     if (!restoring) {
@@ -343,19 +389,19 @@ function AccountMap({ preferenceKey }: { preferenceKey: string }) {
               <button ref={close} type="button" aria-label="Close map settings" onClick={dismiss} className="rounded-full bg-neutral-800 p-3"><X size={17} /></button>
             </div>
             <p className="mb-2 text-xs font-semibold uppercase tracking-widest text-neutral-400">Map type</p>
-            <div className="grid grid-cols-2 gap-3">
-              {(["Standard", "Dark"] as const).map(item => (
+            <div className="grid grid-cols-3 gap-2">
+              {(["Standard", "Dark", "Off-Road"] as const).map(item => (
                 <button key={item} type="button" aria-pressed={view === item} disabled={busy}
-                  className={"rounded-xl border-2 p-1.5 text-sm font-semibold " + (view === item ? "border-red-500 bg-red-500/10" : "border-neutral-700 bg-neutral-900")}
+                  className={"min-w-0 rounded-xl border-2 p-1 text-xs font-semibold " + (view === item ? "border-red-500 bg-red-500/10" : "border-neutral-700 bg-neutral-900")}
                   onClick={() => void choose(item)}>
                   <Preview view={item} />
-                  <span className="mt-1 flex items-center justify-center gap-1">
+                  <span className="mt-1 flex flex-wrap items-center justify-center gap-1">
                     {item}{view === item && <Check size={16} className="text-red-400" />}
                   </span>
                 </button>
               ))}
             </div>
-            <p role="status" className="mt-3 text-xs text-neutral-300">{busy ? "Loading Dark…" : notice || "Your trail stays selected when you change views."}</p>
+            <p role="status" className="mt-3 text-xs text-neutral-300">{busy ? "Loading Dark…" : notice || (view === "Off-Road" ? "Brown marks unpaved roads and tracks, grey marks paths and teal marks cycleways. Check access before riding." : "Your trail stays selected when you change views.")}</p>
           </section>
         </div>
       )}
