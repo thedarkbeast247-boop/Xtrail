@@ -80,12 +80,49 @@ function addDarkLayers(map: MapLibreMap, dark: Style) {
   }
   const added: string[] = [];
   try {
-    for (const layer of dark.layers) {
+    // Some styles put symbols before roads. Draw the base geometry first,
+    // then the contrast lines, then all labels in their original order.
+    const geometry = dark.layers.filter(layer => layer.type !== "symbol");
+    const labels = dark.layers.filter(layer => layer.type === "symbol");
+    for (const layer of [...geometry, ...labels]) {
       if (layer.layout?.visibility === "none") continue;
       const id = "xt-dark-" + layer.id;
       map.addLayer({ ...layer, id }, OUTLINE);
       if (!map.getLayer(id)) throw new Error("Dark layer unavailable");
       added.push(id);
+    }
+
+    // Dark only. Keep the original style and place detail below labels and XTrail.
+    const road = dark.layers.find(l => l.type === "line" &&
+      l["source-layer"] === "transportation" && l.layout?.visibility !== "none");
+    if (road?.type === "line" && typeof road.source === "string") {
+      const label = labels.find(l => l.layout?.visibility !== "none");
+      const before = label ? "xt-dark-" + label.id : OUTLINE;
+      // Give through roads a quiet outline at overview zoom without lighting up every street.
+      const details = [
+        { name: "main", classes: ["motorway", "trunk", "primary", "secondary", "tertiary"], color: "#798796", width: 2.3, dash: undefined },
+        { name: "local", classes: ["minor", "service"], color: "#647384", width: 1.6, dash: undefined },
+        { name: "track", classes: ["track"], color: "#c49668", width: 2.4, dash: [4.5, 2] },
+        { name: "path", classes: ["path"], color: "#98acba", width: 2.0, dash: [2, 1.6] },
+      ];
+      for (const detail of details) {
+        const id = "xt-dark-detail-" + detail.name;
+        map.addLayer({
+          id, type: "line", source: road.source, "source-layer": "transportation",
+          minzoom: detail.name === "main" ? 8 : 11,
+          filter: ["all", ["==", ["geometry-type"], "LineString"],
+            ["match", ["get", "class"], detail.classes, true, false]],
+          layout: { "line-cap": "butt", "line-join": "round" },
+          paint: {
+            "line-color": detail.color,
+            "line-width": ["interpolate", ["linear"], ["zoom"],
+              8, 0.65, 11, detail.width * 0.45, 15, detail.width, 18, detail.width * 1.25],
+            ...(detail.dash ? { "line-dasharray": detail.dash } : {}),
+          },
+        }, before);
+        if (!map.getLayer(id)) throw new Error("Missing " + id);
+        added.push(id);
+      }
     }
     return added;
   } catch (error) {
@@ -107,6 +144,92 @@ function addOffRoad(map: MapLibreMap): string[] {
   const before = style.layers.find(layer => layer.type === "symbol")?.id ?? OUTLINE;
   const added: string[] = [];
   try {
+    // Off-Road only. Keep water, roads, labels and XTrail routes above the tint.
+    const anchor = style.layers.find(layer =>
+      layer.id === road.id || layer.type === "symbol" ||
+      ((layer.type === "fill" || layer.type === "line") &&
+        (layer["source-layer"] === "water" || layer["source-layer"] === "waterway"))
+    )?.id ?? road.id;
+
+    // Parks are mapped independently of wood, grass and other land cover.
+    const parkId = "xt-offroad-park";
+    map.addLayer({
+      id: parkId, type: "fill", source: road.source, "source-layer": "park",
+      layout: { visibility: "none" },
+      paint: {
+        "fill-color": "#70aa83",
+        "fill-opacity": ["interpolate", ["linear"], ["zoom"],
+          7, 0.16, 12, 0.38, 16, 0.45],
+        "fill-antialias": false,
+      },
+    }, anchor);
+    if (map.getLayer(parkId)) added.push(parkId);
+
+    // Place individual vegetation types above the broad reserve tint.
+    {
+      const id = "xt-offroad-landcover";
+      map.addLayer({
+        id, type: "fill", source: road.source, "source-layer": "landcover",
+        layout: { visibility: "none" },
+        paint: {
+          "fill-color": ["case",
+            ["match", ["get", "subclass"], ["scrub", "shrubbery", "heath"], true, false],
+            "#94ac68",
+            ["match", ["get", "class"],
+              "wood", "#55966c",
+              "grass", "#b6d981",
+              "farmland", "#e7ce8e",
+              "wetland", "#76bdb0",
+              "rock", "#b6ada2",
+              "sand", "#e3bf81",
+              "rgba(0,0,0,0)"]
+          ],
+          "fill-opacity": ["interpolate", ["linear"], ["zoom"],
+            7, 0.25, 12, 0.55, 16, 0.65],
+          "fill-antialias": false,
+        },
+      }, anchor);
+      if (map.getLayer(id)) added.push(id);
+    }
+    // Reuse Liberty's water filters, zoom limits and drawing order.
+    // Only show these stronger colours while Off-Road is active.
+    for (const [index, base] of style.layers.entries()) {
+      if (base.id.startsWith("xt-dark-") ||
+          (base.type !== "fill" && base.type !== "line") ||
+          base.source !== road.source || base.layout?.visibility === "none") continue;
+
+      const id = "xt-offroad-hydro-" + base.id;
+      const nextId = style.layers[index + 1]?.id ?? OUTLINE;
+      if (base.type === "fill" && base["source-layer"] === "water") {
+        map.addLayer({
+          ...base, id,
+          layout: { ...base.layout, visibility: "none" },
+          paint: {
+            ...base.paint,
+            "fill-color": ["case", ["==", ["get", "intermittent"], 1],
+              "#91c9de", "#52add6"],
+          },
+        }, nextId);
+      } else if (base.type === "line" && base["source-layer"] === "waterway") {
+        map.addLayer({
+          ...base, id,
+          layout: { ...base.layout, visibility: "none" },
+          paint: {
+            ...base.paint,
+            "line-color": ["case", ["==", ["get", "intermittent"], 1],
+              "#539dc0", "#197daf"],
+            "line-width": ["interpolate", ["linear"], ["zoom"],
+              8, 0.65,
+              13, ["case", ["==", ["get", "class"], "river"], 2.1, 1.25],
+              17, ["case", ["==", ["get", "class"], "river"], 4.5, 2.2]],
+          },
+        }, nextId);
+      } else {
+        continue;
+      }
+      if (map.getLayer(id)) added.push(id);
+    }
+
     for (const layer of offRoadLayers(road.source)) {
       map.addLayer(layer, before);
       if (!map.getLayer(layer.id)) throw new Error("Missing " + layer.id);
